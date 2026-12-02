@@ -12,6 +12,16 @@ use uuid::Uuid;
 
 const MAX_REQUEST_ID_LENGTH: usize = 128;
 
+/// Accept only short, printable request IDs so a hostile `X-Request-Id` cannot
+/// bloat logs or inject control characters.
+fn is_valid_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_REQUEST_ID_LENGTH
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+}
+
 #[derive(Clone, Debug)]
 pub struct RequestId(pub Arc<String>);
 
