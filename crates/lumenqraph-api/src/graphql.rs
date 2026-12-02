@@ -8,7 +8,8 @@
 
 use async_graphql::Json as GqlJson;
 use async_graphql::{
-    Context, EmptyMutation, EmptySubscription, Object, Result, Schema, SimpleObject,
+    Context, EmptyMutation, EmptySubscription, ErrorExtensions, Object, Result, Schema,
+    SimpleObject,
 };
 use chrono::{DateTime, Utc};
 use lumenqraph_core::{Contract, EventRow, TokenTransfer};
@@ -33,6 +34,25 @@ pub fn build_schema(pool: PgPool, config: &GraphqlConfig) -> AppSchema {
     }
 
     schema_builder.finish()
+}
+
+/// Map a database failure to a client-safe GraphQL error.
+///
+/// Logs the real `sqlx` / driver text server-side (request ID comes from the
+/// surrounding HTTP tracing span) and returns a fixed message with a stable
+/// `extensions.code`, matching REST's `ApiError::Internal` sanitisation.
+fn internal(e: impl std::fmt::Display) -> async_graphql::Error {
+    tracing::error!(error = %e, "graphql request failed");
+    async_graphql::Error::new("internal error").extend_with(|_, ext| {
+        ext.set("code", "INTERNAL");
+    })
+}
+
+/// Map a bad cursor / client input to a stable `BAD_USER_INPUT` GraphQL error.
+fn bad_user_input(msg: impl Into<String>) -> async_graphql::Error {
+    async_graphql::Error::new(msg).extend_with(|_, ext| {
+        ext.set("code", "BAD_USER_INPUT");
+    })
 }
 
 // ---- Types ----
@@ -276,8 +296,8 @@ impl QueryRoot {
     ) -> Result<ContractConnection> {
         let pool = ctx.data::<PgPool>()?;
         let limit = first.unwrap_or(20).clamp(1, 200) as i64;
-        let cursor = pagination::decode_contract_cursor(after.as_deref())
-            .map_err(async_graphql::Error::new)?;
+        let cursor =
+            pagination::decode_contract_cursor(after.as_deref()).map_err(bad_user_input)?;
 
         let (after_ledger, after_contract_id) = match &cursor {
             Some((ledger, id)) => (Some(*ledger), Some(id.as_str())),
@@ -297,7 +317,8 @@ impl QueryRoot {
         .bind(after_contract_id)
         .bind(limit + 1)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(internal)?;
 
         let has_next_page = rows.len() as i64 > limit;
         let mut edges: Vec<ContractEdge> = rows
@@ -343,7 +364,8 @@ impl QueryRoot {
         )
         .bind(CONTRACTS_DEPRECATED_CAP)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(internal)?;
         Ok(rows.into_iter().map(ContractStat::from).collect())
     }
 
@@ -359,7 +381,7 @@ impl QueryRoot {
         let pool = ctx.data::<PgPool>()?;
         let limit = first.unwrap_or(20).clamp(1, 200) as i64;
         let (after_ledger, after_id) =
-            match pagination::decode_cursor(after.as_deref()).map_err(async_graphql::Error::new)? {
+            match pagination::decode_cursor(after.as_deref()).map_err(bad_user_input)? {
                 Some((l, id)) => (Some(l), Some(id)),
                 None => (None, None),
             };
@@ -381,7 +403,8 @@ impl QueryRoot {
         .bind(after_id)
         .bind(limit + 1)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(internal)?;
 
         Ok(build_event_connection(rows, limit))
     }
@@ -405,7 +428,7 @@ impl QueryRoot {
         let pool = ctx.data::<PgPool>()?;
         let limit = first.unwrap_or(20).clamp(1, 200) as i64;
         let (after_ledger, after_id) =
-            match pagination::decode_cursor(after.as_deref()).map_err(async_graphql::Error::new)? {
+            match pagination::decode_cursor(after.as_deref()).map_err(bad_user_input)? {
                 Some((l, id)) => (Some(l), Some(id)),
                 None => (None, None),
             };
@@ -426,7 +449,8 @@ impl QueryRoot {
         .bind(after_id)
         .bind(limit + 1)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(internal)?;
 
         Ok(build_transfer_connection(rows, limit))
     }
@@ -447,7 +471,8 @@ impl QueryRoot {
         .bind(&contract_id)
         .bind(limit)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(internal)?;
         Ok(rows
             .into_iter()
             .map(|(ledger, storage, captured_at)| StateVersion {
@@ -491,7 +516,8 @@ impl QueryRoot {
         .bind(&label)
         .bind(limit)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(internal)?;
         Ok(rows
             .into_iter()
             .map(
@@ -612,6 +638,76 @@ mod tests {
             "to: String",
         ] {
             assert!(sdl.contains(expected), "SDL missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn bad_cursor_returns_stable_bad_user_input_code() {
+        let err = bad_user_input("invalid cursor");
+        assert_eq!(err.message, "invalid cursor");
+        assert_eq!(
+            err.extensions.as_ref().and_then(|ext| ext.get("code")),
+            Some(&async_graphql::Value::from("BAD_USER_INPUT"))
+        );
+    }
+
+    /// Behaviour proof for #821: a closed pool forces a `sqlx` failure through a
+    /// real resolver; the GraphQL response must carry only the generic message
+    /// and `INTERNAL` code — never the driver / pool Display text.
+    #[tokio::test]
+    async fn graphql_db_failure_does_not_leak_sqlx_text() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://lumenqraph:lumenqraph@127.0.0.1:5432/lumenqraph_test")
+            .expect("lazy pool");
+        pool.close().await;
+
+        let raw_closed = sqlx::query("SELECT 1")
+            .execute(&pool)
+            .await
+            .expect_err("closed pool must fail");
+        let raw_text = raw_closed.to_string();
+        assert!(
+            !raw_text.is_empty(),
+            "sqlx Display must be non-empty so we can detect a leak"
+        );
+
+        let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
+            .data(pool)
+            .finish();
+        let response = schema
+            .execute("{ contracts(first: 1) { edges { cursor } pageInfo { hasNextPage } } }")
+            .await;
+        let body = serde_json::to_value(&response).expect("serialize graphql response");
+        let body_str = body.to_string();
+
+        assert!(
+            body["errors"].as_array().is_some_and(|e| !e.is_empty()),
+            "expected GraphQL errors, got {body_str}"
+        );
+        for err in body["errors"].as_array().unwrap() {
+            assert_eq!(err["message"], "internal error");
+            assert_eq!(err["extensions"]["code"], "INTERNAL");
+        }
+        // No sqlx / io Display fragments, table names, or connection details.
+        assert!(
+            !body_str.contains(&raw_text),
+            "GraphQL response leaked sqlx Display {raw_text:?}: {body_str}"
+        );
+        for leak in [
+            "pool closed",
+            "PoolClosed",
+            "relation \"",
+            "contract_summaries",
+            "does not exist",
+            "timed out while waiting",
+            "127.0.0.1",
+            "postgres://",
+        ] {
+            assert!(
+                !body_str.contains(leak),
+                "GraphQL response leaked {leak:?}: {body_str}"
+            );
         }
     }
 }

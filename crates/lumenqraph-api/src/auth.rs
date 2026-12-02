@@ -492,7 +492,7 @@ pub async fn metrics_auth(
 
 pub async fn auth_and_rate_limit(
     State(state): State<AppState>,
-    ConnectInfo(socket_addr): ConnectInfo<SocketAddr>,
+    ConnectInfo(_socket_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     req: Request,
     next: Next,
