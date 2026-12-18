@@ -25,7 +25,7 @@ pub fn init_tracing() {
     {
         registry.with(fmt::layer().json()).init();
     } else {
-        registry.with(fmt::layer()).init();
+        registry.with(fmt::layer().with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))).init();
     }
 }
 
@@ -43,7 +43,7 @@ pub fn init_tracing_stderr() {
             .init();
     } else {
         registry
-            .with(fmt::layer().with_writer(std::io::stderr))
+            .with(fmt::layer().with_ansi(false).with_writer(std::io::stderr))
             .init();
     }
 }
