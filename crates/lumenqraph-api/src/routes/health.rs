@@ -47,8 +47,7 @@ pub async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let unrecovered_missed_ranges: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM missed_ranges WHERE recovered_at IS NULL")
             .fetch_one(&state.pool)
-            .await
-            .unwrap_or(0);
+            .await?;
 
     let lag_ledgers = (tip - last).max(0);
     let secs_since_update = (chrono::Utc::now() - updated_at).num_seconds();
