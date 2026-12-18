@@ -492,7 +492,7 @@ async fn handle_delete_mcp(AxumState(state): AxumState<State>, headers: HeaderMa
     else {
         return (StatusCode::BAD_REQUEST, "Mcp-Session-Id header required").into_response();
     };
-    let dropped = sessions.lock().expect("sessions mutex poisoned").remove(id);
+    let dropped = sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
     if dropped {
         StatusCode::OK.into_response()
     } else {
