@@ -7,9 +7,10 @@
 //! upgrade".
 
 use axum::extract::{Query, State};
-use axum::http::header;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lumenqraph_core::codegen;
+use sha2::Digest;
 use serde::Deserialize;
 
 use crate::error::{ApiError, ApiResult};
@@ -61,6 +62,7 @@ impl Lang {
 
 pub async fn contract_sdk(
     State(state): State<AppState>,
+    headers: HeaderMap,
     ValidContractId(contract_id): ValidContractId,
     Query(q): Query<SdkQuery>,
 ) -> ApiResult<Response> {
@@ -87,6 +89,10 @@ pub async fn contract_sdk(
         Lang::Python => codegen::python_client(&contract_id, parsed),
         Lang::Rust => codegen::rust_client(&contract_id, parsed),
     };
+    let etag = format!("\"{}\"", hex::encode(sha2::Sha256::digest(code.as_bytes())));
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
+    }
 
     let ext = lang.extension();
     let filename = match q.version {
@@ -96,6 +102,8 @@ pub async fn contract_sdk(
     Ok((
         [
             (header::CONTENT_TYPE, lang.content_type().to_string()),
+            (header::ETAG, etag),
+            (header::CACHE_CONTROL, "public, max-age=300".to_string()),
             (
                 header::CONTENT_DISPOSITION,
                 format!("inline; filename=\"{filename}\""),
