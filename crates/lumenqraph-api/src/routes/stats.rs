@@ -27,8 +27,10 @@ pub struct StatsQuery {
     /// Optional grouping: "event_name" to split counts by event type.
     group_by: Option<String>,
     /// Optional time range filter: minimum timestamp (RFC3339).
+    #[serde(alias = "since")]
     from: Option<String>,
     /// Optional time range filter: maximum timestamp (RFC3339).
+    #[serde(alias = "until")]
     to: Option<String>,
     /// Optional ledger range filter: minimum ledger (inclusive).
     from_ledger: Option<i64>,
@@ -104,19 +106,6 @@ fn parse_granularity(resolution: Option<&str>, bucket: &str) -> Result<Granulari
 }
 
 /// Validate a contract id before it is used in a query.
-fn validate_contract_id(contract_id: &str) -> Result<(), ApiError> {
-    let valid = !contract_id.is_empty()
-        && contract_id.len() <= 128
-        && contract_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':');
-    if !valid {
-        return Err(ApiError::bad_request(
-            "Invalid contract_id: must be 1-128 characters of [A-Za-z0-9_-:]",
-        ));
-    }
-    Ok(())
-}
 
 /// Number of buckets a truncation granularity would produce over a range.
 fn trunc_bucket_count(
@@ -160,8 +149,6 @@ pub async fn contract_stats(
     ValidContractId(contract_id): ValidContractId,
     Query(q): Query<StatsQuery>,
 ) -> ApiResult<Json<StatsResponse>> {
-    validate_contract_id(&contract_id)?;
-
     let granularity = parse_granularity(q.resolution.as_deref(), &q.bucket)?;
 
     // Validate group_by parameter
