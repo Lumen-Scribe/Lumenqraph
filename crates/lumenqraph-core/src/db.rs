@@ -160,6 +160,8 @@ pub async fn connect_with_retry(
             .after_connect(|conn, _meta| {
                 Box::pin(async move {
                     conn.execute("SET TIME ZONE 'UTC'").await?;
+                    conn.execute("SET application_name = 'lumenqraph'").await?;
+                    conn.execute("SET statement_timeout = '15s'").await?;
                     Ok(())
                 })
             })
