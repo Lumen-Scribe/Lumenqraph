@@ -222,7 +222,15 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let collector = metrics_collector.clone();
             collector.middleware(req, next)
-        }));
+        }))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ));
 
     // Sibling instances under a path prefix (see `proxy`). Each upstream
     // still enforces its own auth, but mounted routes get this instance's
