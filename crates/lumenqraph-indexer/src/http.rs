@@ -261,7 +261,10 @@ async fn metrics(
             body.push_str("# TYPE lumenqraph_indexer_lag_seconds gauge\n");
             body.push_str(&format!(
                 "lumenqraph_indexer_lag_seconds {}\n",
-                metrics.lag_ledgers.saturating_mul(5)
+                metrics.lag_ledgers.saturating_mul(
+                    std::env::var("INDEXER_LEDGER_INTERVAL_SECONDS").ok()
+                        .and_then(|v| v.parse::<i64>().ok()).unwrap_or(5).max(1)
+                )
             ));
 
             body.push_str(

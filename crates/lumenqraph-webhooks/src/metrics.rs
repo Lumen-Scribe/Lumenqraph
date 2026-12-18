@@ -115,7 +115,9 @@ pub async fn start_metrics_server_with_token(
 async fn health(State(state): State<MetricsState>) -> impl IntoResponse {
     match gather_metrics(&state.pool).await {
         Ok(metrics) => {
-            let health_status = if metrics.pending_count < 1000 {
+            let pending_limit = std::env::var("WEBHOOK_HEALTH_PENDING_LIMIT").ok()
+                .and_then(|v| v.parse::<i64>().ok()).unwrap_or(1000).max(1);
+            let health_status = if metrics.pending_count < pending_limit {
                 "ok"
             } else {
                 "degraded"
