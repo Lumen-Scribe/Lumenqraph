@@ -97,7 +97,7 @@ pub fn sanitize_simulation_error(raw: &str) -> String {
 fn redact_internal_detail(s: &str) -> String {
     s.split_whitespace()
         .map(|tok| {
-            if tok.starts_with("http://") || tok.starts_with("https://") {
+            if tok.contains("http://") || tok.contains("https://") || looks_like_host_port(tok) {
                 "[redacted:url]".to_string()
             } else if is_public_identifier(tok) {
                 tok.to_string()
@@ -109,6 +109,13 @@ fn redact_internal_detail(s: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn looks_like_host_port(token: &str) -> bool {
+    let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != ':' && c != '-');
+    token.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty() && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 /// Whether `tok` is a public on-chain identifier that must survive
