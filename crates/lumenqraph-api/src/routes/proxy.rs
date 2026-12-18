@@ -65,6 +65,7 @@ pub fn parse_mounts(raw: &str) -> Vec<(String, String)> {
             let (name, url) = entry.split_once('=')?;
             let (name, url) = (name.trim(), url.trim().trim_end_matches('/'));
             if name.is_empty()
+                || matches!(name, "health" | "contracts" | "webhooks" | "metrics")
                 || url.is_empty()
                 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
             {
