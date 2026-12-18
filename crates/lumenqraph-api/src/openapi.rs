@@ -427,6 +427,7 @@ pub async fn get_contract_data_history() {}
 #[utoipa::path(
     get,
     path = "/webhooks",
+    description = "Requires an API key regardless of the global REQUIRE_API_KEY setting.",
     responses((status = 200, description = "List of webhook subscriptions", body = Vec<WebhookSubscriptionResponse>)),
     tag = "Webhooks"
 )]
@@ -435,6 +436,7 @@ pub async fn list_webhooks() {}
 #[utoipa::path(
     post,
     path = "/webhooks",
+    description = "Requires an API key regardless of the global REQUIRE_API_KEY setting.",
     request_body = serde_json::Value,
     responses((status = 201, description = "Webhook created", body = WebhookSubscriptionResponse)),
     tag = "Webhooks"
@@ -444,6 +446,7 @@ pub async fn create_webhook() {}
 #[utoipa::path(
     delete,
     path = "/webhooks/{id}",
+    description = "Requires an API key regardless of the global REQUIRE_API_KEY setting.",
     params(("id" = String, Path, description = "Webhook subscription ID")),
     responses((status = 204, description = "Webhook deleted")),
     tag = "Webhooks"
