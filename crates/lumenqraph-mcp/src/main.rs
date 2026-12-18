@@ -674,19 +674,13 @@ fn check_auth(msg: &Value, expected: &str) -> bool {
     let candidate = msg
         .get("authorization")
         .or_else(|| msg.get("Authorization"))
-        .or_else(|| {
-            msg.get("params").and_then(|p| {
-                p.get("authorization")
-                    .or_else(|| p.get("Authorization"))
-                    .or_else(|| p.get("authToken"))
-                    .or_else(|| p.get("auth_token"))
-            })
-        })
         .and_then(Value::as_str);
 
     if let Some(token) = candidate {
         let clean = token.strip_prefix("Bearer ").unwrap_or(token).trim();
-        clean == expected
+        let (left, right) = (clean.as_bytes(), expected.as_bytes());
+        left.len() == right.len()
+            && left.iter().zip(right).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
     } else {
         false
     }
