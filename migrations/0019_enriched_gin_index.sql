@@ -10,3 +10,6 @@ CREATE INDEX IF NOT EXISTS idx_events_enriched
 --
 -- CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_events_enriched
 --     ON events USING GIN (enriched jsonb_path_ops);
+
+-- Use jsonb_path_ops for containment filters: this is smaller than the default
+-- jsonb_ops index while preserving the @> lookup this migration supports.
