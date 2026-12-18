@@ -16,7 +16,7 @@ function fmtDate(s: string | undefined): string {
 }
 
 export function esc(s: unknown): string {
-  return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c as '&'|'<'|'>']));
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c as '&'|'<'|'>'|'"'|"'"]));
 }
 
 function short(s: string, n = 12): string {
