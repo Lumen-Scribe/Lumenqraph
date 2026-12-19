@@ -398,13 +398,8 @@ async fn main() -> anyhow::Result<()> {
         _ => {}
     }
 
-    // SKIP_MIGRATIONS lets the all-in-one entrypoint skip the migrator when it
-    // has already run `lumenqraph-indexer migrate` (#603).
-    if skip_migrations() {
-        info!("SKIP_MIGRATIONS is set; skipping database migrations");
-    } else {
-        run_migrations(&pool).await?;
-    }
+    // Migrations are applied only by `lumenqraph-indexer migrate`; long-running
+    // commands never migrate implicitly (#872).
 
     match command {
         Command::Backfill { ledger } => {

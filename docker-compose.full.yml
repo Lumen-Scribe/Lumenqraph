@@ -70,7 +70,6 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://lumenqraph:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/lumenqraph
-      SKIP_MIGRATIONS: "true"
       RPC_URL: ${RPC_URL:-https://soroban-testnet.stellar.org}
       CONTRACT_IDS: ${CONTRACT_IDS:-}
       POLL_INTERVAL_SECS: ${POLL_INTERVAL_SECS:-5}

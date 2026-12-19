@@ -101,14 +101,14 @@ impl Config {
 
         Ok(Self {
             database_url: std::env::var("DATABASE_URL").context("missing DATABASE_URL")?,
-            tick_secs: parse("WEBHOOK_TICK_SECS", 3)?,
-            batch_size: parse("WEBHOOK_BATCH_SIZE", 100)?,
-            max_attempts: parse("WEBHOOK_MAX_ATTEMPTS", 6)?,
-            connect_timeout_secs: parse("WEBHOOK_CONNECT_TIMEOUT_SECS", 5)?,
-            total_timeout_secs: parse("WEBHOOK_TOTAL_TIMEOUT_SECS", 10)?,
-            max_concurrent_per_host: parse("WEBHOOK_MAX_CONCURRENT_PER_HOST", 5)?,
-            max_concurrent_deliveries: parse("WEBHOOK_MAX_CONCURRENT_DELIVERIES", 100)?,
-            failure_threshold: parse("WEBHOOK_FAILURE_THRESHOLD", 10)?,
+            tick_secs: parse_range("WEBHOOK_TICK_SECS", 3, 1, 3600)?,
+            batch_size: parse_range("WEBHOOK_BATCH_SIZE", 100, 1, 10000)?,
+            max_attempts: parse_range("WEBHOOK_MAX_ATTEMPTS", 6, 1, 100)?,
+            connect_timeout_secs: parse_range("WEBHOOK_CONNECT_TIMEOUT_SECS", 5, 1, 3600)?,
+            total_timeout_secs: parse_range("WEBHOOK_TOTAL_TIMEOUT_SECS", 10, 1, 3600)?,
+            max_concurrent_per_host: parse_range("WEBHOOK_MAX_CONCURRENT_PER_HOST", 5, 1, 1000)?,
+            max_concurrent_deliveries: parse_range("WEBHOOK_MAX_CONCURRENT_DELIVERIES", 100, 1, 10000)?,
+            failure_threshold: parse_range("WEBHOOK_FAILURE_THRESHOLD", 10, 1, 1000)?,
             metrics_bind_addr: std::env::var("WEBHOOKS_METRICS_BIND_ADDR")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
@@ -131,7 +131,20 @@ impl Config {
     }
 
     /// Config for unit and integration tests: short timeouts, a fixed test key.
-    #[cfg(test)]
+    /// Parse `key` with an inclusive range check.
+fn parse_range<T>(key: &str, default: T, min: T, max: T) -> anyhow::Result<T>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+    T::Err: std::fmt::Display,
+{
+    let v: T = parse(key, default)?;
+    if v < min || v > max {
+        anyhow::bail!("invalid {key}={v}: must be between {min} and {max}");
+    }
+    Ok(v)
+}
+
+#[cfg(test)]
     pub fn for_test() -> Self {
         Self {
             database_url: String::new(),
