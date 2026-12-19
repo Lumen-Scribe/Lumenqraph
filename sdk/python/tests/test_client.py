@@ -236,6 +236,35 @@ class TestWebhooks(unittest.TestCase):
             client().list_deliveries("w1", include_summary=True)
         self.assertEqual(rec.query(), {"limit": "50", "include_summary": "true"})
 
+    def test_webhook_responses_expose_subscription_fields(self):
+        sub = {
+            "id": "w1",
+            "url": "https://hook",
+            "kind": "event",
+            "contract_id": "C1",
+            "event_name": "transfer",
+            "contract_ids": ["C1", "C2"],
+            "event_names": ["transfer", "mint"],
+            "filter": {"from": "GA"},
+            "active": True,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        rec = Recorder(ok(sub), ok([sub]), ok(sub))
+        with patch(URLOPEN, rec):
+            lq = client(api_key="k")
+            created = lq.create_webhook("https://hook", contract_ids=["C1", "C2"],
+                                         event_names=["transfer", "mint"])
+            listed = lq.list_webhooks()
+            fetched = lq.get_webhook("w1")
+
+        for item in (created, listed[0], fetched):
+            self.assertEqual(item.kind, "event")
+            self.assertEqual(item.contract_ids, ["C1", "C2"])
+            self.assertEqual(item.event_names, ["transfer", "mint"])
+            self.assertEqual(item.filter, {"from": "GA"})
+            self.assertFalse(hasattr(item, "subscriptions"))
+            self.assertFalse(hasattr(item, "updated_at"))
+
 
 class TestSingleWebhook(unittest.TestCase):
     """``get_webhook`` / ``test_webhook`` (#855)."""
@@ -412,6 +441,73 @@ class TestErrorMapping(unittest.TestCase):
                 client().graphql("{ bad }")
         self.assertEqual(ctx.exception.status, 200)
         self.assertIn("a; b", str(ctx.exception))
+
+    def test_400_exposes_code_and_request_id(self):
+        rec = Recorder(http_error(
+            400,
+            {"error": "invalid contract id", "code": "invalid_contract_id"},
+            headers={"X-Request-Id": "req-400"},
+        ))
+        with patch(URLOPEN, rec):
+            with self.assertRaises(LumenqraphError) as ctx:
+                client().get_interface("bad")
+        err = ctx.exception
+        self.assertEqual(err.status, 400)
+        self.assertEqual(err.code, "invalid_contract_id")
+        self.assertEqual(err.request_id, "req-400")
+        self.assertIsNone(err.retry_after_seconds)
+        self.assertIsNotNone(err.headers)
+        self.assertEqual(err.headers.get("X-Request-Id"), "req-400")
+        self.assertIn("req-400", str(err))
+
+    def test_401_exposes_code_and_request_id(self):
+        rec = Recorder(http_error(
+            401,
+            {"error": "unauthorized", "code": "unauthorized"},
+            headers={"X-Request-Id": "req-401"},
+        ))
+        with patch(URLOPEN, rec):
+            with self.assertRaises(LumenqraphError) as ctx:
+                client().health()
+        err = ctx.exception
+        self.assertEqual(err.status, 401)
+        self.assertEqual(err.code, "unauthorized")
+        self.assertEqual(err.request_id, "req-401")
+        self.assertIsNotNone(err.headers)
+        self.assertIn("req-401", str(err))
+
+    def test_429_exposes_code_retry_after_and_request_id(self):
+        rec = Recorder(http_error(
+            429,
+            {"error": "rate limited", "code": "rate_limited"},
+            headers={"Retry-After": "12", "X-Request-Id": "req-429"},
+        ))
+        with patch(URLOPEN, rec), patch(SLEEP):
+            with self.assertRaises(LumenqraphError) as ctx:
+                client(retry={"max_retries": 0}).health()
+        err = ctx.exception
+        self.assertEqual(err.status, 429)
+        self.assertEqual(err.code, "rate_limited")
+        self.assertEqual(err.retry_after_seconds, 12)
+        self.assertEqual(err.request_id, "req-429")
+        self.assertIsNotNone(err.headers)
+        self.assertIn("req-429", str(err))
+
+    def test_5xx_exposes_code_and_request_id(self):
+        rec = Recorder(http_error(
+            503,
+            {"error": "unavailable", "code": "service_unavailable"},
+            headers={"X-Request-Id": "req-503"},
+        ))
+        with patch(URLOPEN, rec), patch(SLEEP):
+            with self.assertRaises(LumenqraphError) as ctx:
+                client(retry={"max_retries": 0}).health()
+        err = ctx.exception
+        self.assertEqual(err.status, 503)
+        self.assertEqual(err.code, "service_unavailable")
+        self.assertEqual(err.request_id, "req-503")
+        self.assertIsNotNone(err.headers)
+        self.assertIn("req-503", str(err))
 
 
 class TestPagination(unittest.TestCase):

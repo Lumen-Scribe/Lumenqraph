@@ -9,7 +9,7 @@ groups:
           severity: warning
         annotations:
           summary: "Indexer lag exceeds 100 ledgers."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphindexerlaghigh"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-lag-high.md"
 
       - alert: LumenqraphIndexerLagCritical
         expr: "lumenqraph_indexer_lag_ledgers > 500"
@@ -18,7 +18,7 @@ groups:
           severity: critical
         annotations:
           summary: "Indexer lag exceeds 500 ledgers."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphindexerlagcritical"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-lag-critical.md"
 
       # Indexer stalled alert. Fires when nothing was ingested while lag exists,
       # OR when the cursor has not ADVANCED for 5+ minutes — a poller whose every
@@ -44,6 +44,7 @@ groups:
             Indexer process may have crashed or be hanging — its /health endpoint
             returns 503 in this state (#756).
             Check indexer logs and process status immediately.
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-stalled.md"
 
       - alert: LumenqraphIndexerErrorRateHigh
         expr: "rate(lumenqraph_indexer_errors_total[5m]) > 0.01"
@@ -52,7 +53,7 @@ groups:
           severity: warning
         annotations:
           summary: "Indexer error rate exceeds 0.01 errors per second over five minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphindexererrorratehigh"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-error-rate-high.md"
 
       - alert: LumenqraphLargeLagGrowth
         expr: "delta(lumenqraph_indexer_lag_ledgers[1h]) > 1000"
@@ -61,7 +62,7 @@ groups:
           severity: warning
         annotations:
           summary: "Indexer lag growth exceeds 1,000 ledgers over the last hour."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphlargelaggrowth"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/large-lag-growth.md"
 
       - alert: LumenqraphWebhookBacklogHigh
         expr: "lumenqraph_webhooks_oldest_pending_age_seconds > 300"
@@ -70,7 +71,7 @@ groups:
           severity: warning
         annotations:
           summary: "The oldest pending webhook delivery is more than five minutes old."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphwebhookbackloghigh"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/webhook-backlog-high.md"
 
       - alert: LumenqraphWebhookBacklogCritical
         expr: "lumenqraph_webhooks_oldest_pending_age_seconds > 3600"
@@ -79,7 +80,7 @@ groups:
           severity: critical
         annotations:
           summary: "The oldest pending webhook delivery is more than one hour old."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphwebhookbacklogcritical"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/webhook-backlog-critical.md"
 
       - alert: LumenqraphUnrecoveredMissedRanges
         expr: "lumenqraph_indexer_open_missed_ranges > 0"
@@ -88,7 +89,7 @@ groups:
           severity: warning
         annotations:
           summary: "Indexer ledger gaps have remained unrecovered for 15 minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphunrecoveredmissedranges"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/unrecovered-missed-ranges.md"
 
       - alert: LumenqraphUnrecoverableMissedRanges
         expr: "lumenqraph_indexer_permanent_missed_ranges > 0"
@@ -97,7 +98,7 @@ groups:
           severity: critical
         annotations:
           summary: "At least one ledger gap is outside current RPC retention."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphunrecoverablemissedranges"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/unrecoverable-missed-ranges.md"
 
       - alert: LumenqraphRPCRetentionMarginLow
         expr: "(lumenqraph_indexer_last_processed_ledger - lumenqraph_indexer_rpc_oldest_ledger < 20) and lumenqraph_indexer_rpc_oldest_ledger > 0 and lumenqraph_indexer_last_processed_ledger > 0"
@@ -106,7 +107,7 @@ groups:
           severity: critical
         annotations:
           summary: "The indexer cursor is fewer than 20 ledgers ahead of the RPC retention floor, or already behind it."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphrpcretentionmarginlow"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/rpc-retention-margin-low.md"
 
       - alert: LumenqraphRPCFailovers
         expr: "increase(lumenqraph_indexer_rpc_failovers_total[10m]) > 0"
@@ -115,7 +116,7 @@ groups:
           severity: warning
         annotations:
           summary: "The indexer switched RPC providers in the last 10 minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphrpcfailovers"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/rpc-failovers.md"
 
       - alert: LumenqraphAuditDrops
         expr: "increase(lumenqraph_api_audit_dropped_total[5m]) > 0"
@@ -124,7 +125,7 @@ groups:
           severity: warning
         annotations:
           summary: "Audit records were dropped in the last five minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphauditdrops"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/audit-drops.md"
 
       - alert: LumenqraphRateLimitBackendErrors
         expr: "increase(lumenqraph_api_rate_limit_backend_errors_total[5m]) > 0"
@@ -133,7 +134,7 @@ groups:
           severity: warning
         annotations:
           summary: "The rate-limit backend returned errors in the last five minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphratelimitbackenderrors"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/rate-limit-backend-errors.md"
 
       - alert: LumenqraphSpecFetchFailures
         expr: "increase(lumenqraph_indexer_spec_fetch_failures_total[5m]) > 0"
@@ -142,7 +143,7 @@ groups:
           severity: warning
         annotations:
           summary: "Contract specification fetches failed in the last five minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphspecfetchfailures"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/spec-fetch-failures.md"
 
       - alert: LumenqraphTimestampParseErrors
         expr: "increase(lumenqraph_indexer_timestamp_parse_errors_total[5m]) > 0"
@@ -151,7 +152,7 @@ groups:
           severity: warning
         annotations:
           summary: "Indexer ledger timestamps failed to parse in the last five minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphtimestampparseerrors"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/timestamp-parse-errors.md"
 
       - alert: LumenqraphConsecutiveErrors
         expr: "lumenqraph_indexer_consecutive_errors >= 20"
@@ -160,7 +161,7 @@ groups:
           severity: critical
         annotations:
           summary: "Consecutive poll failures reached the default circuit-breaker threshold of 20."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphconsecutiveerrors"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/consecutive-errors.md"
 
       - alert: LumenqraphSSEListenerDown
         expr: "lumenqraph_api_sse_listener_up == 0"
@@ -169,7 +170,7 @@ groups:
           severity: critical
         annotations:
           summary: "The API SSE listener has been down for two minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphsselistenerdown"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/sse-listener-down.md"
 
       - alert: LumenqraphEnrichmentRateLow
         expr: "lumenqraph_indexer_enrichment_rate < 0.5 and increase(lumenqraph_indexer_events_ingested_total[15m]) > 0"
@@ -178,7 +179,7 @@ groups:
           severity: warning
         annotations:
           summary: "Fewer than half of events are enriched while the indexer is ingesting events."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphenrichmentratelow"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/enrichment-rate-low.md"
 
       - alert: LumenqraphAPIDown
         expr: 'up{job="lumenqraph-api"} == 0'
@@ -187,7 +188,7 @@ groups:
           severity: critical
         annotations:
           summary: "Lumenqraph API scrape target is down."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphapidown"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/api-down.md"
 
       - alert: LumenqraphIndexerDown
         expr: 'up{job="lumenqraph-indexer"} == 0'
@@ -196,7 +197,7 @@ groups:
           severity: critical
         annotations:
           summary: "Lumenqraph indexer scrape target is down."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphindexerdown"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-down.md"
 
       - alert: LumenqraphWebhooksDown
         expr: 'up{job="lumenqraph-webhooks"} == 0'
@@ -205,7 +206,7 @@ groups:
           severity: critical
         annotations:
           summary: "Lumenqraph webhooks scrape target is down."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphwebhooksdown"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/webhooks-down.md"
 
       - alert: LumenqraphIndexerMetricsAbsent
         expr: 'absent(lumenqraph_indexer_last_processed_ledger{job="lumenqraph-indexer"})'
@@ -214,7 +215,7 @@ groups:
           severity: critical
         annotations:
           summary: "Lumenqraph indexer metrics series is absent."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphindexermetricsabsent"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-metrics-absent.md"
 
       - alert: LumenqraphIndexerHeartbeatStale
         expr: "lumenqraph_indexer_heartbeat_timestamp_seconds > 0 and (time() - lumenqraph_indexer_heartbeat_timestamp_seconds) > 240"
@@ -223,4 +224,4 @@ groups:
           severity: critical
         annotations:
           summary: "Indexer poll-loop heartbeat has not updated for more than 4 minutes."
-          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/monitoring/README.md#lumenqraphindexerheartbeatstale"
+          runbook_url: "https://github.com/Lumen-Scribe/Lumenqraph/blob/main/docs/runbooks/indexer-heartbeat-stale.md"

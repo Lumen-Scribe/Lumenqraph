@@ -173,6 +173,46 @@ class CreateWebhookRequest(BaseModel):
     kind: WebhookKind | None = None
     contract_id: str | None = None
     event_name: str | None = None
+    contract_ids: list[str] | None = None
+    """
+    Match events from any of these contracts. Combined with `contract_id`
+    when both are supplied.
+
+    """
+    event_names: list[str] | None = None
+    """
+    Match events with any of these names. Combined with `event_name`
+    when both are supplied.
+
+    """
+    filter: dict[str, Any] | None = None
+    """
+    Optional JSON filter matched against the decoded event payload.
+    """
+
+
+class UpdateWebhookRequest(BaseModel):
+    url: AnyUrl | None = None
+    kind: WebhookKind | None = None
+    contract_id: str | None = None
+    event_name: str | None = None
+    contract_ids: list[str] | None = None
+    """
+    Match events from any of these contracts. Combined with `contract_id`
+    when both are supplied.
+
+    """
+    event_names: list[str] | None = None
+    """
+    Match events with any of these names. Combined with `event_name`
+    when both are supplied.
+
+    """
+    filter: dict[str, Any] | None = None
+    """
+    Optional JSON filter matched against the decoded event payload.
+    """
+    active: bool | None = None
 
 
 class WebhookSubscription(BaseModel):
@@ -181,7 +221,33 @@ class WebhookSubscription(BaseModel):
     kind: WebhookKind
     contract_id: str | None = None
     event_name: str | None = None
+    contract_ids: list[str] | None = None
+    """
+    Match events from any of these contracts. Combined with `contract_id`
+    when both are supplied.
+
+    """
+    event_names: list[str] | None = None
+    """
+    Match events with any of these names. Combined with `event_name`
+    when both are supplied.
+
+    """
+    filter: dict[str, Any] | None = None
+    """
+    Optional JSON filter matched against the decoded event payload.
+    """
     active: bool
+    auto_disabled_at: AwareDatetime | None = None
+    """
+    Set when the subscription was automatically disabled after repeated
+    delivery failures.
+
+    """
+    auto_disabled_reason: str | None = None
+    """
+    Human-readable reason the subscription was auto-disabled.
+    """
     created_at: AwareDatetime
 
 
@@ -205,8 +271,49 @@ class HealthResponse(BaseModel):
     updated_at: AwareDatetime | None = None
 
 
+class ErrorCode(RootModel[Literal[
+    'bad_request',
+    'unauthorized',
+    'forbidden',
+    'not_found',
+    'invalid_contract_id',
+    'invalid_cursor',
+    'invalid_request',
+    'rate_limited',
+    'simulation_failed',
+    'internal_error',
+    'service_unavailable',
+]]):
+    root: Literal[
+        'bad_request',
+        'unauthorized',
+        'forbidden',
+        'not_found',
+        'invalid_contract_id',
+        'invalid_cursor',
+        'invalid_request',
+        'rate_limited',
+        'simulation_failed',
+        'internal_error',
+        'service_unavailable',
+    ]
+    """
+    Stable machine-readable error code returned in the `code` field of
+    error responses. Clients should treat unknown values as opaque strings.
+
+    """
+
+
 class ErrorResponse(BaseModel):
     error: str
+    code: ErrorCode | None = None
+    """
+    Stable machine-readable error code.
+    """
+    request_id: str | None = None
+    """
+    Server-assigned request identifier, also sent as `X-Request-Id`.
+    """
 
 
 class PageMeta(BaseModel):

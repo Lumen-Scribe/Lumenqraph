@@ -4,6 +4,22 @@ This guide collects common operational issues, symptoms, causes, and step-by-ste
 
 ---
 
+## Runbooks
+
+For incident response procedures (the situations our alerts announce), see the operational runbooks in [`docs/runbooks/`](runbooks/README.md):
+
+- [Runbooks index](runbooks/README.md) — overview and alert-to-runbook mapping
+- [Stuck indexer](runbooks/stuck-indexer.md)
+- [Missed ranges / gap recovery](runbooks/missed-ranges.md)
+- [RPC retention / unrecoverable gaps](runbooks/rpc-retention.md)
+- [Webhook backlog](runbooks/webhook-backlog.md)
+- [Key rotation (`WEBHOOK_ENCRYPTION_KEY`)](runbooks/key-rotation.md)
+- [Database restore](runbooks/database-restore.md)
+
+Each runbook covers symptoms, impact, diagnosis queries (SQL and PromQL), step-by-step remediation, verification, and rollback.
+
+---
+
 ## 1. Why is `enriched` null in event payloads?
 
 ### Symptom
@@ -48,6 +64,7 @@ Soroban RPC providers (especially public nodes) only retain events for a short w
   ```env
   MAX_CATCHUP_LEDGERS=120960   # Increase to match your RPC's retention window
   ```
+- **Recover the gap**: If the missed ledgers are still within your RPC's retention window, follow [Missed ranges / gap recovery](runbooks/missed-ranges.md) (`recover-gaps`). If they have fallen out of retention, see [RPC retention / unrecoverable gaps](runbooks/rpc-retention.md).
 
 ---
 

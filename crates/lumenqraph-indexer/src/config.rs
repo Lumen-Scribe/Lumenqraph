@@ -37,6 +37,10 @@ pub struct Config {
     pub balance_key_durability: String,
     pub key_templates: Vec<KeyTemplate>,
     pub retention_ledgers: i64,
+    /// Time-based retention window in days (#891). Mutually exclusive with a
+    /// non-zero `RETENTION_LEDGERS`. `None` => disabled (ledger-based or no
+    /// pruning). Env `RETENTION_DAYS`.
+    pub retention_days: Option<i64>,
     pub spec_version_retention: i64,
     pub upgrade_watch: bool,
     pub reorg_overlap_ledgers: i64,
@@ -92,6 +96,7 @@ impl std::fmt::Debug for Config {
             balance_key_durability,
             key_templates,
             retention_ledgers,
+            retention_days,
             spec_version_retention,
             upgrade_watch,
             reorg_overlap_ledgers,
@@ -129,6 +134,7 @@ impl std::fmt::Debug for Config {
             .field("balance_key_durability", balance_key_durability)
             .field("key_templates", key_templates)
             .field("retention_ledgers", retention_ledgers)
+            .field("retention_days", retention_days)
             .field("spec_version_retention", spec_version_retention)
             .field("upgrade_watch", upgrade_watch)
             .field("reorg_overlap_ledgers", reorg_overlap_ledgers)
@@ -247,6 +253,7 @@ impl Config {
         let page_size = env_parse("PAGE_SIZE", 1000)?;
         let max_catchup_ledgers = env_parse("MAX_CATCHUP_LEDGERS", 4000)?;
         let retention_ledgers = env_parse("RETENTION_LEDGERS", 0)?;
+        let retention_days = parse_retention_days(std::env::var("RETENTION_DAYS").ok())?;
         let spec_version_retention = env_parse("SPEC_VERSION_RETENTION", 0)?;
         let reorg_overlap_ledgers = env_parse("REORG_OVERLAP_LEDGERS", 0)?;
         let rpc_timeout_secs = env_parse("RPC_TIMEOUT_SECS", 30u64)?;
@@ -274,6 +281,18 @@ impl Config {
         } else {
             retention_ledgers
         };
+
+        // RETENTION_DAYS and RETENTION_LEDGERS are mutually exclusive (#891):
+        // both express the same retention window in different units, so
+        // setting both is ambiguous and rejected at startup.
+        if retention_days.is_some() && retention_ledgers != 0 {
+            anyhow::bail!(
+                "RETENTION_DAYS and RETENTION_LEDGERS are mutually exclusive; set only one \
+                 (RETENTION_DAYS={}, RETENTION_LEDGERS={})",
+                retention_days.unwrap_or_default(),
+                retention_ledgers
+            );
+        }
 
         // Validate SPEC_VERSION_RETENTION minimum (0 = disabled).
         let spec_version_retention = if spec_version_retention < 0 {
@@ -489,6 +508,7 @@ impl Config {
                 .unwrap_or_else(|| "Balance".to_string()),
             balance_key_durability,
             retention_ledgers,
+            retention_days,
             spec_version_retention,
             reorg_overlap_ledgers,
             rpc_timeout_secs,
@@ -504,6 +524,31 @@ impl Config {
             max_state_contracts_per_cycle,
         })
     }
+}
+
+/// Parse `RETENTION_DAYS` (#891).
+///
+/// Unset or empty => `None` (disabled). Non-positive or non-numeric values
+/// fail startup with an error naming the variable, since a typo here would
+/// otherwise silently disable pruning (runaway storage) or prune everything.
+pub fn parse_retention_days(raw: Option<String>) -> anyhow::Result<Option<i64>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let days: i64 = trimmed
+        .parse()
+        .map_err(|e| anyhow::anyhow!("invalid RETENTION_DAYS {trimmed:?}: {e}"))?;
+    if days <= 0 {
+        anyhow::bail!(
+            "invalid RETENTION_DAYS {days}: must be a positive number of days \
+             (unset RETENTION_DAYS to disable time-based retention)"
+        );
+    }
+    Ok(Some(days))
 }
 
 /// Default per-cycle cap on state keys snapshotted when `KEY_INDEXING` is on.
@@ -816,6 +861,7 @@ mod tests {
             "balance_key_durability",
             "key_templates",
             "retention_ledgers",
+            "retention_days",
             "spec_version_retention",
             "upgrade_watch",
             "reorg_overlap_ledgers",
@@ -952,6 +998,88 @@ mod tests {
             clamp_with_warning("RETENTION_LEDGERS", 1000i64, 0, i64::MAX),
             1000
         );
+    }
+
+    #[test]
+    fn retention_days_parsing() {
+        // Unset or empty => disabled.
+        assert_eq!(parse_retention_days(None).unwrap(), None);
+        assert_eq!(parse_retention_days(Some(String::new())).unwrap(), None);
+        assert_eq!(parse_retention_days(Some("   ".to_string())).unwrap(), None);
+
+        // Positive values are honoured.
+        assert_eq!(parse_retention_days(Some("30".to_string())).unwrap(), Some(30));
+        assert_eq!(parse_retention_days(Some(" 7 ".to_string())).unwrap(), Some(7));
+
+        // Non-positive and non-numeric values fail, naming the variable.
+        for bad in ["0", "-5", "thirty", "1.5"] {
+            let err = parse_retention_days(Some(bad.to_string()))
+                .expect_err("invalid RETENTION_DAYS must fail")
+                .to_string();
+            assert!(err.contains("RETENTION_DAYS"), "{err}");
+        }
+    }
+
+    #[test]
+    fn retention_days_and_ledgers_are_mutually_exclusive() {
+        let _guard = env_lock();
+        let saved: Vec<(String, Option<String>)> = [
+            "DATABASE_URL",
+            "RPC_URL",
+            "RPC_URLS",
+            "CONTRACT_IDS",
+            "RETENTION_LEDGERS",
+            "RETENTION_DAYS",
+        ]
+        .iter()
+        .map(|k| ((*k).to_string(), std::env::var(k).ok()))
+        .collect();
+
+        std::env::set_var("DATABASE_URL", "postgres://localhost/test");
+        std::env::set_var("RPC_URL", "https://example.com");
+        std::env::remove_var("RPC_URLS");
+        std::env::remove_var("CONTRACT_IDS");
+
+        // Only RETENTION_DAYS set: loads.
+        std::env::remove_var("RETENTION_LEDGERS");
+        std::env::set_var("RETENTION_DAYS", "30");
+        let cfg = Config::from_env().expect("RETENTION_DAYS alone should load");
+        assert_eq!(cfg.retention_days, Some(30));
+        assert_eq!(cfg.retention_ledgers, 0);
+
+        // Only RETENTION_LEDGERS set: loads.
+        std::env::remove_var("RETENTION_DAYS");
+        std::env::set_var("RETENTION_LEDGERS", "1000");
+        let cfg = Config::from_env().expect("RETENTION_LEDGERS alone should load");
+        assert_eq!(cfg.retention_days, None);
+        assert_eq!(cfg.retention_ledgers, 1000);
+
+        // Both set: rejected at startup.
+        std::env::set_var("RETENTION_DAYS", "30");
+        let err = Config::from_env()
+            .expect_err("both RETENTION_DAYS and RETENTION_LEDGERS must be rejected")
+            .to_string();
+        assert!(err.contains("RETENTION_DAYS"), "{err}");
+        assert!(err.contains("RETENTION_LEDGERS"), "{err}");
+
+        // RETENTION_LEDGERS=0 is not a conflict.
+        std::env::set_var("RETENTION_LEDGERS", "0");
+        let cfg = Config::from_env().expect("RETENTION_LEDGERS=0 should not conflict");
+        assert_eq!(cfg.retention_days, Some(30));
+
+        // Invalid RETENTION_DAYS fails startup.
+        std::env::set_var("RETENTION_DAYS", "0");
+        let err = Config::from_env()
+            .expect_err("RETENTION_DAYS=0 must be rejected")
+            .to_string();
+        assert!(err.contains("RETENTION_DAYS"), "{err}");
+
+        for (key, value) in saved {
+            match value {
+                Some(v) => std::env::set_var(&key, v),
+                None => std::env::remove_var(&key),
+            }
+        }
     }
 
     #[test]

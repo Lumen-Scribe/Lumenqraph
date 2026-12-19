@@ -394,6 +394,57 @@ components:
         event_name:
           type: string
           nullable: true
+        contract_ids:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Multi-contract filter. When set, the subscription fires for events from any of these contracts.
+        event_names:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Multi-event-name filter. When set, the subscription fires for any of these event names.
+        filter:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Arbitrary JSON filter applied to the event payload.
+
+    UpdateWebhookRequest:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+        kind:
+          $ref: "#/components/schemas/WebhookKind"
+        contract_id:
+          type: string
+          nullable: true
+        event_name:
+          type: string
+          nullable: true
+        contract_ids:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Multi-contract filter. When set, the subscription fires for events from any of these contracts.
+        event_names:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Multi-event-name filter. When set, the subscription fires for any of these event names.
+        filter:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Arbitrary JSON filter applied to the event payload.
+        active:
+          type: boolean
 
     WebhookSubscription:
       type: object
@@ -413,8 +464,34 @@ components:
         event_name:
           type: string
           nullable: true
+        contract_ids:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Multi-contract filter. When set, the subscription fires for events from any of these contracts.
+        event_names:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Multi-event-name filter. When set, the subscription fires for any of these event names.
+        filter:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Arbitrary JSON filter applied to the event payload.
         active:
           type: boolean
+        auto_disabled_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the subscription was automatically disabled after repeated delivery failures.
+        auto_disabled_reason:
+          type: string
+          nullable: true
+          description: Why the subscription was automatically disabled.
         created_at:
           type: string
           format: date-time
@@ -461,12 +538,40 @@ components:
           nullable: true
 
     # ---- error ----
+    ErrorCode:
+      type: string
+      description: |
+        Stable machine-readable error code. Clients should treat unknown
+        values as generic errors rather than failing to parse.
+      enum:
+        - bad_request
+        - unauthorized
+        - forbidden
+        - not_found
+        - conflict
+        - rate_limited
+        - invalid_contract_id
+        - invalid_cursor
+        - invalid_offset
+        - invalid_request
+        - simulation_failed
+        - call_failed
+        - upstream_unavailable
+        - service_unavailable
+        - internal_error
+
     ErrorResponse:
       type: object
       required: [error]
       properties:
         error:
           type: string
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        request_id:
+          type: string
+          nullable: true
+          description: Server request ID, also returned in the `X-Request-Id` header.
 
     # ---- pagination (#445) ----
     PageMeta:
@@ -1339,6 +1444,34 @@ paths:
                   $ref: "#/components/schemas/WebhookSubscription"
 
   /webhooks/{id}:
+    patch:
+      operationId: updateWebhook
+      summary: Update a webhook subscription.
+      tags: [webhooks]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWebhookRequest"
+      responses:
+        "200":
+          description: Updated subscription (secret omitted).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookSubscription"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       operationId: deleteWebhook
       summary: Delete a webhook subscription.

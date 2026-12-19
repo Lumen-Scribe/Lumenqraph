@@ -13,6 +13,94 @@ replay protection via timestamp validation.
 import hmac
 import hashlib
 import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+
+@dataclass
+class WebhookSubscription:
+    """A webhook subscription as returned by the Lumenqraph API.
+
+    Mirrors the server's ``WebhookSubscription`` model.  Note that the signing
+    secret is *not* part of this model: it is returned only once, from the
+    create call (see :class:`WebhookCreated`).
+    """
+
+    id: str
+    url: str
+    kind: str
+    active: bool
+    created_at: str
+    contract_id: Optional[str] = None
+    event_name: Optional[str] = None
+    contract_ids: List[str] = field(default_factory=list)
+    event_names: List[str] = field(default_factory=list)
+    filter: Optional[Dict[str, Any]] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "WebhookSubscription":
+        """Build a :class:`WebhookSubscription` from a raw API response dict."""
+        return cls(
+            id=data["id"],
+            url=data["url"],
+            kind=data["kind"],
+            active=data["active"],
+            created_at=data["created_at"],
+            contract_id=data.get("contract_id"),
+            event_name=data.get("event_name"),
+            contract_ids=list(data.get("contract_ids") or []),
+            event_names=list(data.get("event_names") or []),
+            filter=data.get("filter"),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialise back to the API's JSON shape."""
+        return {
+            "id": self.id,
+            "url": self.url,
+            "kind": self.kind,
+            "contract_id": self.contract_id,
+            "event_name": self.event_name,
+            "contract_ids": list(self.contract_ids),
+            "event_names": list(self.event_names),
+            "filter": self.filter,
+            "active": self.active,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass
+class WebhookCreated(WebhookSubscription):
+    """Result of creating a webhook subscription.
+
+    Extends :class:`WebhookSubscription` with the one-time ``secret`` used to
+    verify delivery signatures.  The secret is never returned again by the API.
+    """
+
+    secret: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "WebhookCreated":
+        """Build a :class:`WebhookCreated` from a raw API response dict."""
+        return cls(
+            id=data["id"],
+            url=data["url"],
+            kind=data["kind"],
+            active=data["active"],
+            created_at=data["created_at"],
+            contract_id=data.get("contract_id"),
+            event_name=data.get("event_name"),
+            contract_ids=list(data.get("contract_ids") or []),
+            event_names=list(data.get("event_names") or []),
+            filter=data.get("filter"),
+            secret=data.get("secret", ""),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialise back to the API's JSON shape, including the secret."""
+        result = super().to_dict()
+        result["secret"] = self.secret
+        return result
 
 
 def verify_webhook_signature(

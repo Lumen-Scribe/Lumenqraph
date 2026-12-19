@@ -217,12 +217,23 @@ export interface PageOptions {
 
 export interface CreateWebhookOptions {
   url: string;
-  subscriptions?: string[];
+  kind?: WebhookKind;
+  contract_id?: string | null;
+  event_name?: string | null;
+  contract_ids?: string[] | null;
+  event_names?: string[] | null;
+  filter?: Json | null;
+  active?: boolean;
 }
 
 export interface UpdateWebhookOptions {
   url?: string;
-  subscriptions?: string[];
+  kind?: WebhookKind;
+  contract_id?: string | null;
+  event_name?: string | null;
+  contract_ids?: string[] | null;
+  event_names?: string[] | null;
+  filter?: Json | null;
   active?: boolean;
 }
 
@@ -326,16 +337,68 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Known machine-readable error codes returned by the API. Kept as a union with
+ * a `string` fallback so newly introduced server codes do not break builds.
+ */
+export type KnownErrorCode =
+  | "bad_request"
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "invalid_contract_id"
+  | "invalid_request"
+  | "rate_limited"
+  | "simulation_failed"
+  | "internal_error";
+
+export type ErrorCode = KnownErrorCode | (string & {});
+
 /** Error thrown for any non-2xx API response. */
 export class LumenqraphError extends Error {
+  /** Machine-readable error code from the response body, when present. */
+  readonly code?: ErrorCode;
+  /** Seconds to wait before retrying, parsed from `Retry-After`, when present. */
+  readonly retryAfterSeconds?: number;
+  /** Server-assigned request id from `X-Request-Id`, when present. */
+  readonly requestId?: string;
+  /** Response headers, for access to any other server metadata. */
+  readonly headers: Headers;
+
   constructor(
     message: string,
     readonly status: number,
     readonly body: unknown,
+    headers: Headers = new Headers(),
   ) {
-    super(message);
+    const code =
+      typeof body === "object" && body !== null && typeof (body as { code?: unknown }).code === "string"
+        ? ((body as { code: string }).code as ErrorCode)
+        : undefined;
+    const retryAfterSeconds = parseRetryAfterSeconds(headers.get("retry-after"));
+    const requestId = headers.get("x-request-id") ?? undefined;
+    const fullMessage = requestId ? `${message} (request id: ${requestId})` : message;
+    super(fullMessage);
     this.name = "LumenqraphError";
+    this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.requestId = requestId;
+    this.headers = headers;
   }
+}
+
+/** Parse a `Retry-After` header (delta-seconds or HTTP-date) into seconds. */
+function parseRetryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (!Number.isNaN(seconds) && seconds >= 0) return seconds;
+  const date = new Date(trimmed).getTime();
+  if (!Number.isNaN(date)) {
+    const delta = date - Date.now();
+    return delta > 0 ? Math.ceil(delta / 1000) : 0;
+  }
+  return undefined;
 }
 
 // ---- Internal constants ----
@@ -613,7 +676,7 @@ export class LumenqraphClient {
           const message =
             (body as { error?: string } | null)?.error ??
             `${response.status} ${response.statusText}`;
-          throw new LumenqraphError(message, response.status, body ?? text);
+          throw new LumenqraphError(message, response.status, body ?? text, response.headers);
         }
 
         if (!response.body) throw new Error("SSE response has no body");
@@ -754,7 +817,13 @@ export class LumenqraphClient {
   createWebhook(opts: CreateWebhookOptions & RequestOptions): Promise<WebhookCreated> {
     return this.post("/webhooks", {
       url: opts.url,
-      subscriptions: opts.subscriptions ?? [],
+      kind: opts.kind,
+      contract_id: opts.contract_id,
+      event_name: opts.event_name,
+      contract_ids: opts.contract_ids,
+      event_names: opts.event_names,
+      filter: opts.filter,
+      active: opts.active,
     }, opts.signal);
   }
 
@@ -783,12 +852,17 @@ export class LumenqraphClient {
     return this.delete(`/webhooks/${enc(id)}`, opts.signal);
   }
 
-  /** Update a webhook's URL, subscriptions, or active status. */
+  /** Update a webhook's URL, filters, or active status. */
   updateWebhook(id: string, opts: UpdateWebhookOptions & RequestOptions): Promise<WebhookSubscription> {
     // The server routes updates as PATCH /webhooks/:id (there is no POST route).
     return this.patch(`/webhooks/${enc(id)}`, {
       url: opts.url,
-      subscriptions: opts.subscriptions,
+      kind: opts.kind,
+      contract_id: opts.contract_id,
+      event_name: opts.event_name,
+      contract_ids: opts.contract_ids,
+      event_names: opts.event_names,
+      filter: opts.filter,
       active: opts.active,
     }, opts.signal);
   }
@@ -854,6 +928,7 @@ export class LumenqraphClient {
         `GraphQL error: ${body.errors.map((e) => e.message).join("; ")}`,
         200,
         body.errors,
+        new Headers(),
       );
     }
     return body.data as T;
@@ -1206,7 +1281,7 @@ export class LumenqraphClient {
         const message =
           (parsed as { error?: string } | null)?.error ??
           `${res.status} ${res.statusText}`;
-        throw new LumenqraphError(message, res.status, parsed ?? text);
+        throw new LumenqraphError(message, res.status, parsed ?? text, res.headers);
       }
 
       return parsed as T;

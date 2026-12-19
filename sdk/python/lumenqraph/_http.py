@@ -17,7 +17,7 @@ import uuid
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 from urllib.parse import quote, urlencode
 
 from ._version import __version__
@@ -41,13 +41,63 @@ class ResolvedRetry(TypedDict):
     timeout_ms: int
 
 
-class LumenqraphError(Exception):
-    """Error raised for any non-2xx API response (``status`` 0 for network errors)."""
+#: Known machine-readable error codes returned by the API. New codes may be
+#: added server-side at any time, so ``LumenqraphError.code`` is typed as
+#: ``str | None`` and callers should treat unknown values as opaque strings.
+KnownErrorCode = Literal[
+    "bad_request",
+    "invalid_request",
+    "invalid_contract_id",
+    "invalid_cursor",
+    "invalid_parameter",
+    "unauthorized",
+    "invalid_api_key",
+    "forbidden",
+    "not_found",
+    "contract_not_found",
+    "method_not_allowed",
+    "conflict",
+    "payload_too_large",
+    "rate_limited",
+    "internal_error",
+    "simulation_failed",
+    "service_unavailable",
+    "upstream_error",
+]
 
-    def __init__(self, message: str, status: int, body: Any):
+
+class LumenqraphError(Exception):
+    """Error raised for any non-2xx API response (``status`` 0 for network errors).
+
+    Structured fields populated from the response:
+
+    * ``status`` — HTTP status code (``0`` for network errors).
+    * ``body`` — parsed response body (JSON when possible, else raw text).
+    * ``code`` — the API's machine-readable error code, e.g. ``"rate_limited"``.
+    * ``retry_after_seconds`` — parsed ``Retry-After`` header, when present.
+    * ``request_id`` — the server's ``X-Request-Id`` header, when present.
+    * ``headers`` — all response headers (lower-cased keys).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status: int,
+        body: Any,
+        *,
+        code: str | None = None,
+        retry_after_seconds: int | None = None,
+        request_id: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ):
         super().__init__(message)
         self.status = status
         self.body = body
+        self.code: str | None = code
+        self.retry_after_seconds: int | None = retry_after_seconds
+        self.request_id: str | None = request_id
+        self.headers: Mapping[str, str] = dict(headers) if headers else {}
+=======
 
 
 DEFAULT_MAX_RETRIES = 3
@@ -163,10 +213,59 @@ def _parse_body(text: str) -> Any:
         return text
 
 
-def _error_message(status: int, body: Any, text: str) -> str:
+def _error_message(status: int, body: Any, text: str, request_id: str | None = None) -> str:
     if isinstance(body, dict) and isinstance(body.get("error"), str):
-        return f"HTTP {status}: {body['error']}"
-    return f"HTTP {status}: {text}"
+        message = f"HTTP {status}: {body['error']}"
+    else:
+        message = f"HTTP {status}: {text}"
+    if request_id:
+        message = f"{message} (request_id: {request_id})"
+    return message
+
+
+def _error_code(body: Any) -> str | None:
+    """Extract the machine-readable error ``code`` from a parsed error body."""
+    if isinstance(body, dict):
+        code = body.get("code")
+        if isinstance(code, str) and code:
+            return code
+    return None
+
+
+def _normalize_headers(headers: Any) -> dict[str, str]:
+    """Return response headers as a plain dict with lower-cased keys."""
+    if not headers:
+        return {}
+    try:
+        items = headers.items()
+    except AttributeError:
+        return {}
+    return {str(k).lower(): str(v) for k, v in items}
+
+
+def _retry_after_seconds(header: str | None) -> int | None:
+    """Parse a ``Retry-After`` header (delta-seconds or HTTP-date) to seconds."""
+    ms = _retry_after_ms(header)
+    if ms is None:
+        return None
+    return max(0, int(round(ms / 1000.0)))
+
+
+def _error_from_response(status: int, text: str, headers: Any) -> LumenqraphError:
+    """Build a :class:`LumenqraphError` from a raw HTTP error response."""
+    parsed = _parse_body(text)
+    normalized = _normalize_headers(headers)
+    request_id = normalized.get("x-request-id") or None
+    return LumenqraphError(
+        _error_message(status, parsed, text, request_id),
+        status,
+        parsed,
+        code=_error_code(parsed),
+        retry_after_seconds=_retry_after_seconds(normalized.get("retry-after")),
+        request_id=request_id,
+        headers=normalized,
+    )
+=======
 
 
 def _retry_after_ms(header: str | None) -> int | None:
@@ -276,8 +375,7 @@ class Transport:
         except urllib.error.HTTPError as exc:
             status = exc.code
             text = exc.read().decode("utf-8")
-            parsed = _parse_body(text)
-            error = LumenqraphError(_error_message(status, parsed, text), status, parsed)
+            error = _error_from_response(status, text, exc.headers)
             if status in RETRYABLE_STATUSES:
                 retry_after = _retry_after_ms(exc.headers.get("Retry-After") if exc.headers else None)
                 raise _TransientError(error, retry_after) from None
@@ -319,8 +417,7 @@ class Transport:
             resp = urllib.request.urlopen(req, timeout=None)
         except urllib.error.HTTPError as exc:
             text = exc.read().decode("utf-8")
-            parsed = _parse_body(text)
-            raise LumenqraphError(_error_message(exc.code, parsed, text), exc.code, parsed) from None
+            raise _error_from_response(exc.code, text, exc.headers) from None
         except urllib.error.URLError as exc:
             raise LumenqraphError(f"Network error: {exc.reason}", 0, None) from None
         with resp:

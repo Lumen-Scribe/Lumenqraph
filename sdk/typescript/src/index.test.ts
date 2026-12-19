@@ -42,17 +42,29 @@ function gqlPage(
 }
 
 /** A vi.fn() that returns the given responses in order for each fetch call. */
-function mockFetch(responses: Array<{ status: number; body: unknown }>) {
+function mockFetch(
+  responses: Array<{
+    status: number;
+    body: unknown;
+    headers?: Record<string, string>;
+  }>,
+) {
   let idx = 0;
   return vi.fn().mockImplementation(() => {
     const r = responses[idx++] ?? { status: 200, body: null };
     const text = JSON.stringify(r.body);
+    const responseHeaders = r.headers ?? {};
     return Promise.resolve({
       ok: r.status >= 200 && r.status < 300,
       status: r.status,
       statusText: r.status === 200 ? "OK" : "Error",
       headers: {
-        get: () => null,
+        get: (name: string) => {
+          const key = Object.keys(responseHeaders).find(
+            (k) => k.toLowerCase() === name.toLowerCase(),
+          );
+          return key === undefined ? null : responseHeaders[key] ?? null;
+        },
       },
       text: () => Promise.resolve(text),
     });
@@ -467,6 +479,112 @@ describe("error handling", () => {
     await expect(client(f).graphql("{ bad }")).rejects.toMatchObject({
       message: expect.stringContaining("err1"),
     });
+  });
+});
+
+// ---- Structured error fields (#894) ----
+
+describe("structured error fields (#894)", () => {
+  it("maps a 400 invalid_contract_id response", async () => {
+    const f = mockFetch([
+      {
+        status: 400,
+        body: { error: "invalid contract id", code: "invalid_contract_id" },
+        headers: { "X-Request-Id": "req-400" },
+      },
+    ]);
+    const err = await client(f)
+      .listContracts()
+      .catch((e: unknown) => e as LumenqraphError);
+    expect(err).toBeInstanceOf(LumenqraphError);
+    expect(err.status).toBe(400);
+    expect(err.code).toBe("invalid_contract_id");
+    expect(err.requestId).toBe("req-400");
+    expect(err.headers).toBeDefined();
+    expect(err.message).toContain("req-400");
+  });
+
+  it("maps a 401 unauthorized response", async () => {
+    const f = mockFetch([
+      {
+        status: 401,
+        body: { error: "invalid API key", code: "unauthorized" },
+        headers: { "X-Request-Id": "req-401" },
+      },
+    ]);
+    const err = await client(f)
+      .listContracts()
+      .catch((e: unknown) => e as LumenqraphError);
+    expect(err.status).toBe(401);
+    expect(err.code).toBe("unauthorized");
+    expect(err.requestId).toBe("req-401");
+    expect(err.message).toContain("req-401");
+  });
+
+  it("maps a 429 rate_limited response with Retry-After", async () => {
+    const f = mockFetch([
+      {
+        status: 429,
+        body: { error: "rate limited", code: "rate_limited" },
+        headers: { "Retry-After": "12", "X-Request-Id": "req-429" },
+      },
+    ]);
+    const err = await client(f)
+      .listContracts()
+      .catch((e: unknown) => e as LumenqraphError);
+    expect(err.status).toBe(429);
+    expect(err.code).toBe("rate_limited");
+    expect(err.retryAfterSeconds).toBe(12);
+    expect(err.requestId).toBe("req-429");
+    expect(err.headers).toBeDefined();
+    expect(err.message).toContain("req-429");
+  });
+
+  it("maps a 5xx response", async () => {
+    const f = mockFetch([
+      {
+        status: 503,
+        body: { error: "service unavailable", code: "service_unavailable" },
+        headers: { "X-Request-Id": "req-503" },
+      },
+    ]);
+    const err = await client(f)
+      .listContracts()
+      .catch((e: unknown) => e as LumenqraphError);
+    expect(err.status).toBe(503);
+    expect(err.code).toBe("service_unavailable");
+    expect(err.requestId).toBe("req-503");
+    expect(err.message).toContain("req-503");
+  });
+});
+
+// ---- Webhook subscription shape (#893) ----
+
+describe("webhook subscription shape (#893)", () => {
+  it("listWebhooks exposes server fields and not removed ones", async () => {
+    const sub = {
+      id: "wh-1",
+      url: "https://example.com/hook",
+      kind: "event",
+      contract_id: "C1",
+      event_name: "transfer",
+      contract_ids: ["C1", "C2"],
+      event_names: ["transfer", "swap"],
+      filter: { contract_ids: ["C1", "C2"] },
+      active: true,
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const f = mockFetch([{ status: 200, body: [sub] }]);
+    const hooks = await client(f).listWebhooks();
+    expect(hooks).toHaveLength(1);
+    const hook = hooks[0] as unknown as Record<string, unknown>;
+    expect(hook.kind).toBe("event");
+    expect(hook.contract_ids).toEqual(["C1", "C2"]);
+    expect(hook.event_names).toEqual(["transfer", "swap"]);
+    expect(hook.filter).toEqual({ contract_ids: ["C1", "C2"] });
+    expect(hook.subscriptions).toBeUndefined();
+    expect(hook.secret).toBeUndefined();
+    expect(hook.updated_at).toBeUndefined();
   });
 });
 
