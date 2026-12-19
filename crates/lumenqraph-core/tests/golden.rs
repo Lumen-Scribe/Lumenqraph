@@ -1007,6 +1007,143 @@ fn decoder_paths_agree_on_representative_scvals() {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 9. COMPILE-READY CODEGEN CORPUS (#882)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Build a spec exercising adversarial codegen inputs: reserved-word names,
+/// duplicate normalised names, very long doc strings, nested option/result
+/// types and a 100-field struct.
+fn adversarial_codegen_spec() -> ContractSpec {
+    let mut entries: Vec<ScSpecEntry> = Vec::new();
+
+    // Reserved words as function / input names across all three targets.
+    for (i, reserved) in ["type", "class", "fn", "self", "match", "def"].iter().enumerate() {
+        entries.push(ScSpecEntry::FunctionV0(ScSpecFunctionV0 {
+            doc: "".try_into().unwrap(),
+            name: sym(reserved),
+            inputs: vec![ScSpecFunctionInputV0 {
+                doc: "".try_into().unwrap(),
+                name: (*reserved).try_into().unwrap(),
+                type_: ScSpecTypeDef::I128,
+            }]
+            .try_into()
+            .unwrap(),
+            outputs: vec![ScSpecTypeDef::Void].try_into().unwrap(),
+        }));
+        let _ = i;
+    }
+
+    // Duplicate normalised names: `foo-bar`, `foo_bar`, `FooBar` all collapse.
+    for raw in ["foo-bar", "foo_bar", "FooBar", "foo bar"] {
+        entries.push(ScSpecEntry::FunctionV0(ScSpecFunctionV0 {
+            doc: "".try_into().unwrap(),
+            name: sym(raw),
+            inputs: vec![].try_into().unwrap(),
+            outputs: vec![ScSpecTypeDef::Void].try_into().unwrap(),
+        }));
+    }
+
+    // Very long doc strings (multi-kilobyte, with newlines and quotes).
+    let long_doc = format!(
+        "{}\n\"quoted\" \\ backslash\n{}",
+        "A very long documentation line. ".repeat(200),
+        "*/ \"\"\" end".repeat(20)
+    );
+    entries.push(ScSpecEntry::FunctionV0(ScSpecFunctionV0 {
+        doc: long_doc.as_str().try_into().unwrap(),
+        name: sym("long_doc_fn"),
+        inputs: vec![].try_into().unwrap(),
+        outputs: vec![ScSpecTypeDef::Void].try_into().unwrap(),
+    }));
+
+    // Nested option / result types.
+    let nested = ScSpecTypeDef::Option(Box::new(ScSpecTypeDef::Result(Box::new(
+        ScSpecTypeDef::Option(Box::new(ScSpecTypeDef::I128)),
+    ))));
+    entries.push(ScSpecEntry::FunctionV0(ScSpecFunctionV0 {
+        doc: "".try_into().unwrap(),
+        name: sym("nested_option_result"),
+        inputs: vec![ScSpecFunctionInputV0 {
+            doc: "".try_into().unwrap(),
+            name: "value".try_into().unwrap(),
+            type_: nested.clone(),
+        }]
+        .try_into()
+        .unwrap(),
+        outputs: vec![nested].try_into().unwrap(),
+    }));
+
+    // A 100-field struct.
+    let fields: Vec<ScSpecUdtStructFieldV0> = (0..100)
+        .map(|i| ScSpecUdtStructFieldV0 {
+            doc: "".try_into().unwrap(),
+            name: format!("field_{i}").try_into().unwrap(),
+            type_: if i % 2 == 0 {
+                ScSpecTypeDef::I128
+            } else {
+                ScSpecTypeDef::Address
+            },
+        })
+        .collect();
+    entries.push(ScSpecEntry::UdtStructV0(ScSpecUdtStructV0 {
+        doc: "".try_into().unwrap(),
+        lib: "".try_into().unwrap(),
+        name: "BigStruct".try_into().unwrap(),
+        fields: fields.try_into().unwrap(),
+    }));
+
+    ContractSpec::from_spec_xdr_simple(&spec_bytes(&entries))
+        .expect("adversarial codegen spec must parse")
+}
+
+/// Emit generated TypeScript, Python and Rust clients for the golden corpus
+/// plus adversarial interfaces into a temp directory so CI can compile them.
+///
+/// Set `LUMENQRAPH_CODEGEN_OUT=<dir>` to write the sources to a stable
+/// location (used by the CI codegen-compile job). Without it, the sources are
+/// written to a unique directory under the system temp dir and the path is
+/// printed so it can be inspected.
+#[test]
+fn codegen_emit_compile_corpus() {
+    let specs: Vec<(&str, ContractSpec)> = vec![
+        ("sep41", sep41_spec()),
+        ("udt", udt_spec()),
+        ("hostile", hostile_spec()),
+        ("adversarial", adversarial_codegen_spec()),
+    ];
+
+    let out_dir = match std::env::var_os("LUMENQRAPH_CODEGEN_OUT") {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => std::env::temp_dir().join(format!(
+            "lumenqraph-codegen-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        )),
+    };
+    std::fs::create_dir_all(&out_dir).expect("create codegen output dir");
+
+    for (name, spec) in &specs {
+        let ts = lumenqraph_core::codegen::typescript_client("CTEST", spec);
+        let py = lumenqraph_core::codegen::python_client("CTEST", spec);
+        let rs = lumenqraph_core::codegen::rust_client("CTEST", spec);
+
+        // Sanity: every target must produce non-empty output.
+        assert!(!ts.trim().is_empty(), "{name}: empty TypeScript output");
+        assert!(!py.trim().is_empty(), "{name}: empty Python output");
+        assert!(!rs.trim().is_empty(), "{name}: empty Rust output");
+
+        std::fs::write(out_dir.join(format!("{name}.ts")), ts).expect("write ts");
+        std::fs::write(out_dir.join(format!("{name}.py")), py).expect("write py");
+        std::fs::write(out_dir.join(format!("{name}.rs")), rs).expect("write rs");
+    }
+
+    eprintln!("codegen corpus written to {}", out_dir.display());
+}
+
 /// Minimal base64 encoder so the test does not depend on a crate feature.
 fn base64_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

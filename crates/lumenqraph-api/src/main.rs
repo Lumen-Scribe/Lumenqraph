@@ -166,6 +166,10 @@ async fn main() -> anyhow::Result<()> {
     // Parse every setting once, up front: an invalid value exits here with a
     // message naming the variable instead of silently becoming the default.
     let config = Arc::new(ApiConfig::from_env()?);
+    // Log the effective configuration once, after validation succeeds and
+    // before the listener is bound, so operators can see the numeric limits
+    // and timeouts actually in force. `ApiConfig`'s Debug impl redacts DB,
+    // RPC and webhook secrets.
     info!(
         config = ?config, // sensitive-log-ok: Config's Debug impl redacts DB, RPC and webhook secrets
         "effective configuration"

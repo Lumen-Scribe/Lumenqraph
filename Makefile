@@ -58,8 +58,8 @@ doc-check: ## Build rustdoc with warnings denied (matches the CI rustdoc job, #7
 indexer: ## Run the indexer (live)
 	cargo run -p lumenqraph-indexer
 
-backfill: ## Run backfill from START_LEDGER (make backfill LEDGER=123)
-	cargo run -p lumenqraph-indexer -- backfill $(LEDGER)
+backfill: ## Run backfill from START_LEDGER (make backfill LEDGER=123, or DOCKER=1 for the container image)
+	./scripts/backfill.sh $(if $(DOCKER),--docker) $(LEDGER) $(BACKFILL_ARGS)
 
 api: ## Run the API
 	cargo run -p lumenqraph-api

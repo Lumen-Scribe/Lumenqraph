@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # One-shot historical catch-up from a start ledger to the current tip.
 #
-# Usage: ./scripts/backfill.sh [--rpc-timeout <secs>] <start_ledger>
+# Usage: ./scripts/backfill.sh [--docker] [--rpc-timeout <secs>] <start_ledger>
+#        ./scripts/backfill.sh [--docker] [--rpc-timeout <secs>] recover-gaps
+#        ./scripts/backfill.sh [--docker] [--rpc-timeout <secs>] deep-backfill <start_ledger>
+#
+# The subcommand defaults to `backfill` when the first positional argument is a
+# ledger number. The installed `lumenqraph-indexer` binary is used when it is on
+# PATH (e.g. inside the runtime Docker image); otherwise the script falls back
+# to `cargo run -p lumenqraph-indexer --release --`. Pass --docker to run the
+# command inside the compose `indexer` service instead.
 #
 # Note: bounded by RPC retention (~7 days); older ledgers are clamped.
 #
@@ -20,9 +28,21 @@
 # See docs/DEEP_BACKFILL.md → "Archive RPC timeouts".
 set -euo pipefail
 
-START=""
+usage() {
+  echo "usage: backfill.sh [--docker] [--rpc-timeout <secs>] <start_ledger>"
+  echo "       backfill.sh [--docker] [--rpc-timeout <secs>] recover-gaps"
+  echo "       backfill.sh [--docker] [--rpc-timeout <secs>] deep-backfill <start_ledger>"
+}
+
+DOCKER=0
+SUBCOMMAND=""
+ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --docker)
+      DOCKER=1
+      shift
+      ;;
     --rpc-timeout)
       export RPC_TIMEOUT_SECS="${2:?--rpc-timeout needs a value in seconds}"
       shift 2
@@ -32,24 +52,63 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      echo "usage: backfill.sh [--rpc-timeout <secs>] <start_ledger>"
+      usage
       exit 0
       ;;
     --)
       shift
       ;;
-    *)
-      if [ -n "$START" ]; then
+    backfill|recover-gaps|deep-backfill)
+      if [ -n "$SUBCOMMAND" ]; then
         echo "backfill.sh: unexpected argument '$1'" >&2
-        echo "usage: backfill.sh [--rpc-timeout <secs>] <start_ledger>" >&2
+        usage >&2
         exit 2
       fi
-      START="$1"
+      SUBCOMMAND="$1"
+      shift
+      ;;
+    *)
+      if [ -n "$SUBCOMMAND" ] && [ "$SUBCOMMAND" != "backfill" ] && [ "$SUBCOMMAND" != "deep-backfill" ]; then
+        echo "backfill.sh: unexpected argument '$1'" >&2
+        usage >&2
+        exit 2
+      fi
+      if [ -n "$SUBCOMMAND" ] && [ ${#ARGS[@]} -gt 0 ]; then
+        echo "backfill.sh: unexpected argument '$1'" >&2
+        usage >&2
+        exit 2
+      fi
+      ARGS+=("$1")
       shift
       ;;
   esac
 done
 
-: "${START:?usage: backfill.sh [--rpc-timeout <secs>] <start_ledger>}"
+if [ -z "$SUBCOMMAND" ]; then
+  SUBCOMMAND="backfill"
+fi
 
-cargo run -p lumenqraph-indexer --release -- backfill "$START"
+case "$SUBCOMMAND" in
+  backfill|deep-backfill)
+    if [ ${#ARGS[@]} -ne 1 ]; then
+      echo "backfill.sh: $SUBCOMMAND needs exactly one <start_ledger>" >&2
+      usage >&2
+      exit 2
+    fi
+    ;;
+  recover-gaps)
+    if [ ${#ARGS[@]} -ne 0 ]; then
+      echo "backfill.sh: recover-gaps takes no positional arguments" >&2
+      usage >&2
+      exit 2
+    fi
+    ;;
+esac
+
+if [ "$DOCKER" -eq 1 ]; then
+  exec docker compose run --rm indexer lumenqraph-indexer "$SUBCOMMAND" "${ARGS[@]}"
+elif command -v lumenqraph-indexer >/dev/null 2>&1; then
+  exec lumenqraph-indexer "$SUBCOMMAND" "${ARGS[@]}"
+else
+  exec cargo run -p lumenqraph-indexer --release -- "$SUBCOMMAND" "${ARGS[@]}"
+fi

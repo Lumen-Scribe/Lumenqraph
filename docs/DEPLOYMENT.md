@@ -37,7 +37,40 @@ Replace `<tag>` with the release tag (e.g. `v0.1.0`). A successful run confirms
 the image was built by this repository's workflow from the tagged commit; a
 failure means the image should not be trusted.
 
+### Running backfill / recovery commands in the image
+
+The runtime image ships `/usr/local/bin/lumenqraph-indexer` but no Rust
+toolchain, so never invoke `cargo run` in production. Use the installed binary
+directly, or the wrapper script (which prefers the binary on `PATH` and only
+falls back to `cargo run` on a developer machine):
+
+```bash
+# Inside the container / on a host with the binary on PATH
+lumenqraph-indexer backfill 123
+lumenqraph-indexer recover-gaps
+lumenqraph-indexer deep-backfill --from 1000 --to 2000
+
+# Same thing through the wrapper script
+./scripts/backfill.sh 123
+./scripts/backfill.sh --docker 123
+./scripts/backfill.sh --docker recover-gaps
+./scripts/backfill.sh --docker deep-backfill --from 1000 --to 2000
+```
+
+With the self-hosted compose stack, run the one-shot command in the `indexer`
+service so it picks up the same env vars and network as the live poller:
+
+```bash
+docker compose -f docker-compose.full.yml run --rm indexer \
+  lumenqraph-indexer backfill 123
+docker compose -f docker-compose.full.yml run --rm indexer \
+  lumenqraph-indexer recover-gaps
+docker compose -f docker-compose.full.yml run --rm indexer \
+  lumenqraph-indexer deep-backfill --from 1000 --to 2000
+```
+
 ### Postgres data volume
+=======
 
 `docker-compose.full.yml` persists the database to a named volume, `pgdata`,
 mounted at `/var/lib/postgresql/data`. Indexed data therefore survives
@@ -170,12 +203,34 @@ Lumenqraph has distinct memory requirements per process:
 #### 6. Deploy
 Deploy the configuration:
 ```bash
+fly deploy
 ```
 Once deployed, check health and access the explorer UI:
 ```bash
 curl https://<your-app>.fly.dev/health
 open https://<your-app>.fly.dev/
 ```
+
+#### 7. Running backfill / recovery commands on Fly.io
+
+The deployed image has no Rust toolchain, so run the installed binary through
+`fly ssh console -C` against the `indexer` process group:
+
+```bash
+# Fill a specific ledger window
+fly ssh console -C "lumenqraph-indexer backfill 123" -a <your-app>
+
+# Re-scan gaps left by skipped catch-up windows
+fly ssh console -C "lumenqraph-indexer recover-gaps" -a <your-app>
+
+# Deep historical backfill from a retaining RPC / data-lake source
+fly ssh console -C "lumenqraph-indexer deep-backfill --from 1000 --to 2000" -a <your-app>
+```
+
+If you have multiple machines, target the indexer explicitly with
+`fly ssh console -s -a <your-app>` and pick the `indexer` machine, or use
+`fly machine run` with the same image and `DATABASE_URL` secret.
+=======
 
 ### Multi-Replica Rate Limiting
 
@@ -264,7 +319,31 @@ You can index both Stellar Mainnet and Testnet using a single Render container:
    - `TESTNET_CONTRACT_IDS`: A focused contract allowlist for testnet.
 3. `scripts/run-all-in-one.sh` detects `TESTNET_DATABASE_URL` and starts a testnet API/indexer pair internally, proxying it via `INSTANCE_MOUNTS` under `/testnet`. The explorer UI will automatically detect the sibling network mount via `/health` and display a network switcher.
 
-#### 6. Moving to a Paid Production Plan
+#### 6. Running backfill / recovery commands on Render
+
+Render's shell gives you a shell inside the running service container, where
+`lumenqraph-indexer` is already on `PATH` (no Rust toolchain required):
+
+```bash
+# From the Render dashboard: Service → Shell
+lumenqraph-indexer backfill 123
+lumenqraph-indexer recover-gaps
+lumenqraph-indexer deep-backfill --from 1000 --to 2000
+```
+
+Or, from a local machine with the Render CLI:
+
+```bash
+render ssh <service-name> -- lumenqraph-indexer backfill 123
+render ssh <service-name> -- lumenqraph-indexer recover-gaps
+```
+
+On the free all-in-one container, the same commands work through
+`scripts/run-all-in-one.sh`'s shell; remember the 500 MB Supabase cap when
+backfilling large windows.
+
+#### 7. Moving to a Paid Production Plan
+=======
 When ready to move to separate, robust services:
 1. Delete or disable the Render Blueprint setup on the free plan.
 2. Provision a Render Web Service for the API, a Background Worker for the Indexer, and a Background Worker for Webhooks.
@@ -550,7 +629,19 @@ restore. This is the recommended primary recovery path.
    - **A specific recent ledger:** set `START_LEDGER=<ledger>` (first run only;
      ignored once `indexer_cursor` exists) and optionally run a one-shot
      `lumenqraph-indexer backfill <ledger>` to fill the window up to the tip
-     before the live poller takes over.
+     before the live poller takes over. In an image-based deployment, run it
+     without a Rust toolchain:
+     ```bash
+     # Docker compose
+     docker compose -f docker-compose.full.yml run --rm indexer \
+       lumenqraph-indexer backfill <ledger>
+     # Fly.io
+     fly ssh console -C "lumenqraph-indexer backfill <ledger>" -a <your-app>
+     # Render (dashboard Shell or Render CLI)
+     render ssh <service-name> -- lumenqraph-indexer backfill <ledger>
+     ```
+     Use `recover-gaps` to re-scan windows the poller skipped, and
+     `deep-backfill` for history older than the RPC retention window.
    - **Older than the retention window:** the public RPC cannot serve it. You
      need a retaining/paid RPC, or a Galexie / captive-core data-lake export fed
      through `lumenqraph-indexer deep-backfill` (see

@@ -476,6 +476,7 @@ These apply only when `INSTANCE_MOUNTS` is set (see [MULTI_NETWORK.md](MULTI_NET
 | Property | Value |
 |----------|-------|
 | **Default** | 5 |
+| **Valid Range** | 1 ≤ seconds ≤ 3600 |
 | **Services** | API |
 | **Tradeoff** | TCP connect timeout to a mounted upstream. An unreachable upstream returns `502`. |
 
@@ -483,6 +484,7 @@ These apply only when `INSTANCE_MOUNTS` is set (see [MULTI_NETWORK.md](MULTI_NET
 | Property | Value |
 |----------|-------|
 | **Default** | 30 |
+| **Valid Range** | 1 ≤ seconds ≤ 3600 |
 | **Services** | API |
 | **Tradeoff** | Total per-request timeout to a mounted upstream. A hung upstream returns `504` once it elapses. |
 
@@ -490,6 +492,7 @@ These apply only when `INSTANCE_MOUNTS` is set (see [MULTI_NETWORK.md](MULTI_NET
 | Property | Value |
 |----------|-------|
 | **Default** | 32 |
+| **Valid Range** | 1 ≤ connections ≤ 1000 |
 | **Services** | API |
 | **Tradeoff** | Max idle pooled connections kept per mounted upstream. |
 
@@ -497,6 +500,7 @@ These apply only when `INSTANCE_MOUNTS` is set (see [MULTI_NETWORK.md](MULTI_NET
 | Property | Value |
 |----------|-------|
 | **Default** | 10485760 (10 MiB) |
+| **Valid Range** | 1 ≤ bytes ≤ 1073741824 (1 GiB) |
 | **Services** | API |
 | **Tradeoff** | Max upstream response body size. Larger responses return `502`. |
 
@@ -504,6 +508,7 @@ These apply only when `INSTANCE_MOUNTS` is set (see [MULTI_NETWORK.md](MULTI_NET
 | Property | Value |
 |----------|-------|
 | **Default** | 600 |
+| **Valid Range** | 0 ≤ limit ≤ 1000000 (`0` disables) |
 | **Services** | API |
 | **Tradeoff** | Per-client-IP requests/min across all mounted routes, enforced by this instance before forwarding. `0` disables. The upstream still applies its own auth and limits. |
 
@@ -621,11 +626,11 @@ Every service reads the shared `DATABASE_*` settings. Each service also reads it
 
 | Variable | Default | Used by | Purpose |
 |----------|---------|---------|---------|
-| `DATABASE_MAX_CONNECTIONS` | 10 (API), 5 (webhooks) | API, webhooks, and the fallback for indexer and MCP | Maximum pooled connections. |
-| `DATABASE_MIN_CONNECTIONS` | 1 (API, webhooks), 0 (indexer, MCP) | All | Minimum pooled connections. The indexer clamps this to the maximum. |
-| `DATABASE_ACQUIRE_TIMEOUT_SECS` | 30 | All | Seconds to wait for a pooled connection before failing. |
-| `DATABASE_IDLE_TIMEOUT_SECS` | 600 | All | Seconds before an idle connection is closed. |
-| `DATABASE_CONNECT_RETRIES` | 30 | All | Connection attempts at startup, for when the database starts late. |
+| `DATABASE_MAX_CONNECTIONS` | 10 (API), 5 (webhooks) | API, webhooks, and the fallback for indexer and MCP | Maximum pooled connections. Valid range: 1 ≤ value ≤ 1000. `0` or negative values fail startup. |
+| `DATABASE_MIN_CONNECTIONS` | 1 (API, webhooks), 0 (indexer, MCP) | All | Minimum pooled connections. Valid range: 0 ≤ value ≤ 1000. The indexer clamps this to the maximum. |
+| `DATABASE_ACQUIRE_TIMEOUT_SECS` | 30 | All | Seconds to wait for a pooled connection before failing. Valid range: 1 ≤ value ≤ 3600. |
+| `DATABASE_IDLE_TIMEOUT_SECS` | 600 | All | Seconds before an idle connection is closed. Valid range: 1 ≤ value ≤ 86400. |
+| `DATABASE_CONNECT_RETRIES` | 30 | All | Connection attempts at startup, for when the database starts late. Valid range: 1 ≤ value ≤ 1000. |
 | `INDEXER_DATABASE_MAX_CONNECTIONS` | shared value (10 if unset) | Indexer | Indexer override of `DATABASE_MAX_CONNECTIONS`. |
 | `INDEXER_DATABASE_MIN_CONNECTIONS` | shared value (0 if unset) | Indexer | Indexer override of `DATABASE_MIN_CONNECTIONS`. |
 | `INDEXER_DATABASE_ACQUIRE_TIMEOUT_SECS` | shared value (30 if unset) | Indexer | Indexer override of `DATABASE_ACQUIRE_TIMEOUT_SECS`. |
@@ -652,8 +657,8 @@ Every service reads the shared `DATABASE_*` settings. Each service also reads it
 | `SPEC_VERSION_RETENTION` | 0 | Number of contract spec versions to keep. `0` disables pruning. |
 | `SPEC_CACHE_MAX_ENTRIES` | 2000 | Maximum contract specs cached in memory. Clamped to at least 1. |
 | `SPEC_FETCH_CONCURRENCY` | 4 | Maximum concurrent contract spec fetches. Clamped to at least 1. |
-| `HEALTH_MAX_LAG_LEDGERS` | 100 | `/health` and `/readyz` report degraded (503) when the indexer is at least this many ledgers behind the chain tip. Also read by the API. |
-| `HEALTH_MAX_STALE_SECS` | 120 | `/health` and `/readyz` report degraded (503) when the cursor has not advanced (`progress_at`) for longer than this. Measured from the last progress write, not the last counter write, so a stuck poller cannot look fresh (#756, #757). Also read by the API. |
+| `HEALTH_MAX_LAG_LEDGERS` | 100 | `/health` and `/readyz` report degraded (503) when the indexer is at least this many ledgers behind the chain tip. Also read by the API. Valid range: 1 ≤ value ≤ 1000000. |
+| `HEALTH_MAX_STALE_SECS` | 120 | `/health` and `/readyz` report degraded (503) when the cursor has not advanced (`progress_at`) for longer than this. Measured from the last progress write, not the last counter write, so a stuck poller cannot look fresh (#756, #757). Also read by the API. Valid range: 1 ≤ value ≤ 86400. |
 | `HEALTH_MAX_PENDING_DELIVERIES` | 5000 | `/health` and `/readyz` report degraded (503) when this many webhook deliveries are pending (queue depth), matching the critical backlog alert. |
 | `INDEXER_HEALTH_STRICT` | `true` | When `true`, the indexer's `/health` answers 503 while degraded, so Docker `HEALTHCHECK`, Kubernetes probes and Fly checks detect a stuck indexer (#756). When `false`, `/health` keeps the legacy 200-with-`"degraded"` body. `/readyz` is always strict, and `/livez` is always 200 while the process is up. |
 | `MAX_STATE_CONTRACTS_PER_CYCLE` | 100 | Cap on contracts snapshotted per cycle when `STATE_INDEXING=true`. Excess contracts are deferred by last-snapshot age. See the cost model above. |
@@ -665,24 +670,24 @@ Every service reads the shared `DATABASE_*` settings. Each service also reads it
 |----------|---------|---------|
 | `MAX_REQUEST_BODY_BYTES` | 65536 | Maximum request body size. **Sensitive:** a resource limit. |
 | `API_MAX_BODY_BYTES` | 65536 | Legacy alias for `MAX_REQUEST_BODY_BYTES`. Read only when that variable is unset. |
-| `API_REQUEST_TIMEOUT_SECS` | 60 | Per-request timeout. |
-| `API_SHUTDOWN_TIMEOUT_SECS` | 30 | How long in-flight requests may run during graceful shutdown. |
+| `API_REQUEST_TIMEOUT_SECS` | 60 | Per-request timeout. Valid range: 1 ≤ value ≤ 3600. `0` would make every request time out immediately and fails startup. |
+| `API_SHUTDOWN_TIMEOUT_SECS` | 30 | How long in-flight requests may run during graceful shutdown. Valid range: 1 ≤ value ≤ 3600. |
 | `EXPLORER_DIR` | `explorer` | Directory of the static explorer UI served at `/`. The Docker image uses `/app/explorer`. |
 | `CLIENT_IP_HEADER` | unset | Single-value header holding the real client IP, set by the platform (for example `Fly-Client-IP` or `CF-Connecting-IP`). It is preferred over `X-Forwarded-For`. **Sensitive:** set this only when the platform overwrites the header. A client-supplied value lets callers evade per-IP limits. |
-| `MAX_CONCURRENT_PER_IP` | 100 | Maximum in-flight requests per client IP. **Sensitive:** a DoS limit. |
+| `MAX_CONCURRENT_PER_IP` | 100 | Maximum in-flight requests per client IP. Valid range: 1 ≤ value ≤ 10000. `0` would reject every request with 429 and fails startup. **Sensitive:** a DoS limit. |
 | `RATE_LIMIT_BACKEND` | `memory` | `memory` keeps counters per process. `redis` shares them across replicas and requires `REDIS_URL`. **Sensitive.** |
 | `REDIS_URL` | unset | Redis connection URL. Required when `RATE_LIMIT_BACKEND=redis`. |
 | `RATE_LIMIT_FAIL_MODE` | `open` | Behavior when the Redis backend errors. `open` allows the request. `closed` rejects it. **Sensitive.** |
 | `READ_MAX_REQUEST_SIZE` | 262144 | Maximum size of a read-call request (256 KiB). |
 | `READ_MAX_ARGS_SIZE` | 131072 | Maximum size of a read-call's arguments (128 KiB). |
-| `CALL_CACHE_MAX_ENTRIES` | 1000 | Entries in the read-call result cache. |
-| `CALL_CACHE_TTL_SECS` | 5 | Seconds a cached read-call result stays valid. |
+| `CALL_CACHE_MAX_ENTRIES` | 1000 | Entries in the read-call result cache. Valid range: 1 ≤ value ≤ 1000000. |
+| `CALL_CACHE_TTL_SECS` | 5 | Seconds a cached read-call result stays valid. Valid range: 1 ≤ value ≤ 3600. |
 | `API_KEY_CACHE_CAPACITY` | 2000 | Entries in the API-key lookup cache. Must be at least 1. |
 | `API_KEY_CACHE_TTL_SECS` | 30 | Seconds a successful key lookup stays cached. A revoked key can keep working for up to this long. **Sensitive.** |
 | `API_KEY_CACHE_NEG_TTL_SECS` | 5 | Seconds a failed key lookup stays cached. |
 | `METRICS_REQUIRE_API_KEY` | `false` | When `true`, `/metrics` requires an API key. It is public by default. **Sensitive.** |
-| `READYZ_LAG_THRESHOLD` | 100 | `/readyz` fails when the indexer is at least this many ledgers behind. |
-| `READYZ_MAX_AGE_SECS` | 120 | `/readyz` fails when the indexer's last update is older than this. |
+| `READYZ_LAG_THRESHOLD` | 100 | `/readyz` fails when the indexer is at least this many ledgers behind. Valid range: 1 ≤ value ≤ 1000000. |
+| `READYZ_MAX_AGE_SECS` | 120 | `/readyz` fails when the indexer's last update is older than this. Valid range: 1 ≤ value ≤ 86400. |
 | `READYZ_REQUIRE_FRESH_INDEX` | `false` | When `true`, `/readyz` also requires a fresh index. It is off by default so that an indexer stall does not take every API replica out of rotation. |
 
 ### MCP server
@@ -814,11 +819,18 @@ parse every setting once; a present but invalid numeric or boolean value
 (e.g. `ANON_RATE_LIMIT_PER_MIN=6O`, `API_MAX_BODY_BYTES=1MB`,
 `REQUIRE_API_KEY=ture`) stops the service with an error naming the variable
 instead of silently using the default. Booleans accept
-`1/true/yes/on` and `0/false/no/off`. The effective configuration (secrets
+`1/true/yes/on` and `0/false/no/off`. Numeric settings are range-checked:
+values outside the documented range (including `0` or negative values for
+limits and timeouts that must be positive) fail startup with an error naming
+the variable and the accepted range, rather than producing a server that
+starts but cannot serve requests. The effective configuration (secrets
 redacted) is logged at startup. Examples of validation errors:
 
 ```
 ❌ invalid ANON_RATE_LIMIT_PER_MIN="6O": invalid digit found in string
+❌ API_REQUEST_TIMEOUT_SECS=0 out of range [1, 3600]
+❌ MAX_CONCURRENT_PER_IP=-5 out of range [1, 10000]
+❌ DATABASE_MAX_CONNECTIONS=0 out of range [1, 1000]
 ❌ DATABASE_URL is required
 ❌ RPC_URL is required
 ❌ invalid CONTRACT_ID C1234: expected a C… strkey

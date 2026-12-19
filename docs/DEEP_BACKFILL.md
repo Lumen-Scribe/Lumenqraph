@@ -113,6 +113,8 @@ galexie export \
 
 ## Running a deep backfill
 
+### Local development (Rust toolchain)
+
 ```bash
 # Build the indexer binary first:
 cargo build --release -p lumenqraph-indexer
@@ -137,6 +139,41 @@ gsutil cat gs://my-bucket/events-*.ndjson | \
   ./target/release/lumenqraph-indexer deep-backfill \
     --from 1000000 \
     --input -
+```
+
+### Docker Compose (prebuilt image, no Rust toolchain)
+
+The runtime image ships `/usr/local/bin/lumenqraph-indexer`, so no build is
+needed. Mount the export into the container and run the installed binary:
+
+```bash
+docker compose run --rm \
+  -v /data:/data \
+  indexer lumenqraph-indexer deep-backfill \
+    --from   1000000 \
+    --to     5000000 \
+    --source galexie \
+    --input  /data/events.ndjson
+```
+
+The helper script wraps this for you with `--docker`:
+
+```bash
+./scripts/backfill.sh --docker deep-backfill \
+  --from 1000000 --to 5000000 --source galexie --input /data/events.ndjson
+```
+
+### Fly.io
+
+```bash
+fly ssh console -C "lumenqraph-indexer deep-backfill --from 1000000 --to 5000000 --source galexie --input /data/events.ndjson"
+```
+
+### Render
+
+```bash
+render ssh <service-id> -- lumenqraph-indexer deep-backfill \
+  --from 1000000 --to 5000000 --source galexie --input /data/events.ndjson
 ```
 
 ## HistoricalSource Trait Contract
