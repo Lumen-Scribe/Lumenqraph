@@ -797,6 +797,40 @@ jobs:
       - name: Test (Playwright smoke)
         run: npm test
 
+  # Issue #889: generate third-party licence notices from the dependency graph
+  # and fail if any crate carries a licence not listed in about.toml (which
+  # mirrors the allow-list in deny.toml). Complements `cargo deny check
+  # licenses` in supply-chain-security.
+  licenses:
+    name: Third-Party Licence Notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: cargo-about
+      - name: Install cargo-about
+        uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2
+        with:
+          tool: cargo-about
+      - name: Generate third-party licence notices
+        run: |
+          cargo about generate --config about.toml --fail \
+            --output-file /tmp/THIRD_PARTY_LICENSES
+          test -s /tmp/THIRD_PARTY_LICENSES
+      - name: Upload licence notices
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: third-party-licenses
+          path: /tmp/THIRD_PARTY_LICENSES
+          if-no-files-found: error
+          retention-days: 7
+
   # Issue #888: every MCP tool registered in crates/lumenqraph-mcp must be
   # documented in docs/MCP.md, so agents can discover and allowlist them.
   mcp-tools-docs:

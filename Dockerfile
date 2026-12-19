@@ -25,6 +25,18 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo chef prepare --recipe-path recipe.json
 
+# Third-party licence notices (#889). Generated from the workspace dependency
+# graph with cargo-about so the runtime image ships the attribution material
+# the dependency licences require. Kept in its own stage so the tool install
+# does not bloat the builder or runtime layers.
+FROM chef AS licenses
+RUN cargo install cargo-about --locked
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY about.toml ./
+COPY about.hbs ./
+RUN cargo about generate --config about.toml --output-file THIRD_PARTY_LICENSES
+
 FROM chef AS builder
 # Copy the pinned toolchain first so rustup installs and selects the exact
 # Rust version declared in rust-toolchain.toml (matching CI) instead of the
@@ -75,6 +87,12 @@ COPY --from=builder /app/target/release/lumenqraph-mcp /usr/local/bin/
 # from the image (e.g. `docker run --rm --entrypoint cat <image> /rustc-version.txt`).
 # This is the source of truth for the toolchain check in docker.yml.
 COPY --from=builder /rustc-version.txt /rustc-version.txt
+# Third-party licence notices for the statically linked crates (#889).
+# Readable by the non-root lumenqraph user:
+#   docker run --rm <image> cat /usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES
+COPY --from=licenses /app/THIRD_PARTY_LICENSES /usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES
+RUN chmod 0644 /usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES \
+    && chmod 0755 /usr/share/doc/lumenqraph
 # Static explorer UI, served same-origin by the API (EXPLORER_DIR=/app/explorer).
 # Only the built artifacts are shipped: the sources, tests and node_modules stay
 # out of the runtime image.

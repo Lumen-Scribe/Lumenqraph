@@ -21,7 +21,6 @@ mod routes;
 mod rpc;
 mod specs;
 mod state;
-mod url_validation;
 
 use std::future::IntoFuture;
 use std::sync::atomic::AtomicU64;

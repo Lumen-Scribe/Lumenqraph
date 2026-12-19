@@ -98,6 +98,16 @@ jobs:
           fi
           echo "✓ Builder rustc matches rust-toolchain.toml"
 
+      - name: Smoke test - third-party licence notices are shipped
+        run: |
+          set -euo pipefail
+          notices=$(docker run --rm ${{ env.IMAGE_NAME }}:test cat /usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES)
+          if [ -z "$notices" ]; then
+            echo "ERROR: /usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES is missing or empty"
+            exit 1
+          fi
+          echo "✓ Third-party licence notices present ($(printf '%s\n' "$notices" | wc -l) lines)"
+
       - name: Smoke test - lumenqraph-api help
         run: |
           docker run --rm ${{ env.IMAGE_NAME }}:test lumenqraph-api --help

@@ -10,6 +10,7 @@ Tail contract events from Soroban RPC, decode their XDR to clean JSON, store the
 [![E2E](https://github.com/Lumen-Scribe/Lumenqraph/actions/workflows/e2e-test.yml/badge.svg)](https://github.com/Lumen-Scribe/Lumenqraph/actions/workflows/e2e-test.yml)
 [![Coverage](https://codecov.io/gh/Lumen-Scribe/Lumenqraph/branch/main/graph/badge.svg)](https://codecov.io/gh/Lumen-Scribe/Lumenqraph)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Third-party licenses](https://img.shields.io/badge/third--party%20licenses-THIRD__PARTY__LICENSES-blue.svg)](THIRD_PARTY_LICENSES)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![Built for Stellar](https://img.shields.io/badge/built%20for-Stellar%20Soroban-black.svg)](https://stellar.org/soroban)
 
@@ -57,6 +58,7 @@ Indexing Stellar **mainnet** right now. Below: the [Aquarius AMM](https://aqua.n
 - [Security](SECURITY.md)
 - [Contributing](#contributing)
 - [License](#license)
+- [Third-party licenses](#third-party-licenses)
 
 ## Why Lumenqraph
 
@@ -828,6 +830,12 @@ See [CHANGELOG.md](CHANGELOG.md) for release history, versioning policy, and per
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+### Third-party licenses
+
+Lumenqraph statically links many third-party crates under MIT, Apache-2.0, BSD, ISC, MPL-2.0 and Unicode licences. Their licence texts and copyright notices are collected in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES), which is generated from the dependency graph (via `cargo about generate`) and checked in CI so that a dependency with an unlisted licence fails the build.
+
+The generated notices are shipped with every binary distribution: they are included in the Docker image at `/usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES` (readable with `docker run --rm <image> cat /usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES`) and attached to each GitHub release.
 
 ---
 

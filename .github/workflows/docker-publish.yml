@@ -260,3 +260,29 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           sbom-path: sbom.spdx.json
           push-to-registry: true
+
+      # Issue #889: Extract the third-party licence notices that are baked into
+      # the image (generated from the dependency graph during the Docker build)
+      # and publish them as a release artifact so redistributors of the image
+      # and binaries receive the required attribution material.
+      - name: Extract THIRD_PARTY_LICENSES from image
+        run: |
+          set -euo pipefail
+          image="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}"
+          docker pull "$image"
+          container_id="$(docker create "$image")"
+          trap 'docker rm -f "$container_id" >/dev/null 2>&1 || true' EXIT
+          docker cp "$container_id:/usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES" ./THIRD_PARTY_LICENSES
+          if [ ! -s ./THIRD_PARTY_LICENSES ]; then
+            echo "::error::THIRD_PARTY_LICENSES is missing or empty in $image"
+            exit 1
+          fi
+          echo "Extracted $(wc -l < ./THIRD_PARTY_LICENSES) lines of third-party licence notices"
+
+      - name: Upload THIRD_PARTY_LICENSES artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: THIRD_PARTY_LICENSES
+          path: THIRD_PARTY_LICENSES
+          if-no-files-found: error
+          retention-days: 90

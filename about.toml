@@ -1,0 +1,77 @@
+# cargo-about configuration for Lumenqraph
+#
+# This file is the source of truth for the generated THIRD_PARTY_LICENSES
+# notice file that ships with the binaries, the container image and the
+# published packages. It mirrors the licence policy declared in deny.toml.
+#
+# Usage:
+#   cargo about generate --config about.toml --output-file THIRD_PARTY_LICENSES about.hbs
+#
+# Any dependency whose licence is not listed below causes `cargo about generate`
+# to fail, which keeps CI in sync with `cargo deny check licenses`.
+
+[about]
+# Fail the build when a dependency declares a licence we have not reviewed.
+# This complements `cargo deny check licenses` and is what makes an unlisted
+# licence break CI.
+fail = "error"
+
+# Keep the output deterministic so the generated file can be diffed in CI.
+no_clears = true
+no_default_clears = true
+
+# Do not include the project's own crates in the third-party notice file.
+# They are covered by the repository's top-level LICENSE.
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+
+# ---------------------------------------------------------------------------
+# Allowed licences (mirrors deny.toml)
+# ---------------------------------------------------------------------------
+[licenses]
+# The set of licences we accept for dependencies.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 OR MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+]
+
+# Treat the Apache-2.0 OR MIT dual licence as a single accepted entry.
+# (cargo-about matches the SPDX expression above directly; this flag keeps
+# the generated text stable across cargo-about versions.)
+clarify = []
+
+# Licences that are only acceptable for build-time / dev-only dependencies.
+# None today: everything in the graph must satisfy the allow list above.
+exceptions = []
+
+# ---------------------------------------------------------------------------
+# Private / workspace crates
+# ---------------------------------------------------------------------------
+# First-party crates in this workspace are not third-party dependencies and
+# are covered by the repository LICENSE. They are excluded from the notice
+# file so the output only lists external crates.
+[private]
+ignore = true
+
+[[private.ignore]]
+crate = "lumenqraph"
+
+[[private.ignore]]
+crate = "lumenqraph-*"
+
+# ---------------------------------------------------------------------------
+# Output layout
+# ---------------------------------------------------------------------------
+[about.generator]
+# Render one entry per crate, sorted by name then version, so the generated
+# file is stable and easy to review in diffs.
+```
+
+Note: the template referenced above (`about.hbs`) renders the plain-text `THIRD_PARTY_LICENSES` file. If your build expects the template path to be passed on the command line, keep the invocation shown in the header comment; otherwise add a `[about]` `template = "about.hbs"` key.

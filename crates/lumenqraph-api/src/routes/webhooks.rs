@@ -13,6 +13,7 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::response::Response;
 use axum::Json;
 use hmac::{Hmac, Mac};
+use lumenqraph_core::url_validation::{validate_webhook_url, validate_webhook_url_at_delivery};
 use lumenqraph_core::WebhookSubscription;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,6 @@ use crate::auth::CallerKeyHash;
 use crate::error::{ApiError, ApiResult};
 use crate::pagination::{self, IdCursor, Page, PageRequest};
 use crate::state::AppState;
-use crate::url_validation;
 
 /// Log a webhook lifecycle event to the audit log.
 ///
@@ -133,7 +133,7 @@ pub async fn create_webhook(
     caller: Option<Extension<CallerKeyHash>>,
     Json(body): Json<CreateWebhook>,
 ) -> ApiResult<Json<CreatedWebhook>> {
-    url_validation::validate_webhook_url(&body.url)
+    validate_webhook_url(&body.url)
         .map_err(|e| ApiError::bad_request(format!("invalid webhook url: {}", e)))?;
 
     if !matches!(body.kind.as_str(), "event" | "upgrade") {
@@ -531,7 +531,7 @@ pub async fn test_webhook(
     let host = parsed
         .host_str()
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("webhook url has no host")))?;
-    let ip = url_validation::validate_webhook_url_at_delivery(&url)
+    let ip = validate_webhook_url_at_delivery(&url)
         .await
         .map_err(|e| ApiError::bad_request(format!("webhook url is not deliverable: {e}")))?;
     let client = reqwest::Client::builder()
@@ -605,7 +605,7 @@ pub async fn update_webhook(
         validate_webhook_filter(filter)?;
     }
     if let Some(ref url) = body.url {
-        url_validation::validate_webhook_url(url)
+        validate_webhook_url(url)
             .map_err(|e| ApiError::bad_request(format!("invalid webhook url: {}", e)))?;
     }
     if let Some(Some(ref ids)) = body.contract_ids {

@@ -247,6 +247,22 @@ cargo audit --ignore RUSTSEC-XXXX
 
 **Configuration:** See [`deny.toml`](deny.toml) at the repository root.
 
+### Third-Party Licence Notices
+
+Lumenqraph statically links many crates under MIT, Apache-2.0, BSD, ISC, MPL-2.0 and Unicode licences, most of which require the licence text and copyright notice to accompany binary redistribution. To satisfy this, a consolidated `THIRD_PARTY_LICENSES` file is generated from the dependency graph with [`cargo-about`](https://github.com/EmbarkStudios/cargo-about):
+
+- **Configuration:** [`about.toml`](about.toml) at the repository root mirrors the allowed licence set in `deny.toml`.
+- **Generation:** `cargo about generate about.hbs -o THIRD_PARTY_LICENSES` (run during the Docker build and in CI).
+- **Distribution:** the file is shipped in the container image at `/usr/share/doc/lumenqraph/THIRD_PARTY_LICENSES` and attached to GitHub releases.
+- **CI enforcement:** the generation step fails the build if any dependency carries a licence not listed in `about.toml`, complementing `cargo deny check licenses`.
+
+To regenerate the notices locally:
+
+```bash
+cargo install cargo-about --locked
+cargo about generate about.hbs -o THIRD_PARTY_LICENSES
+```
+
 ### Running Locally
 
 ```bash
@@ -255,6 +271,9 @@ cargo audit
 
 # Run comprehensive supply-chain checks
 cargo deny check
+
+# Regenerate third-party licence notices
+cargo about generate about.hbs -o THIRD_PARTY_LICENSES
 ```
 
 ## Incident Response

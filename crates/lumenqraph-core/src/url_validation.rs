@@ -1,5 +1,10 @@
 //! URL validation to prevent SSRF attacks in webhook subscriptions.
 //! Validates both at registration (quick checks) and at delivery time (DNS resolution).
+//!
+//! This module is the single implementation of the webhook SSRF guard. Both the
+//! API (registration-time validation) and the webhooks service (delivery-time
+//! validation) must import from `lumenqraph_core::url_validation` directly rather
+//! than re-exporting or duplicating these functions.
 
 use std::net::IpAddr;
 use url::Url;
