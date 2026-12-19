@@ -486,6 +486,9 @@ export interface components {
             kind?: components["schemas"]["WebhookKind"];
             contract_id?: string | null;
             event_name?: string | null;
+            contract_ids?: string[] | null;
+            event_names?: string[] | null;
+            filter?: unknown;
         };
         WebhookSubscription: {
             /** Format: uuid */
@@ -495,7 +498,13 @@ export interface components {
             kind: components["schemas"]["WebhookKind"];
             contract_id?: string | null;
             event_name?: string | null;
+            contract_ids?: string[] | null;
+            event_names?: string[] | null;
+            filter?: unknown;
             active: boolean;
+            /** Format: date-time */
+            auto_disabled_at?: string | null;
+            auto_disabled_reason?: string | null;
             /** Format: date-time */
             created_at: string;
         };
@@ -525,6 +534,8 @@ export interface components {
         };
         ErrorResponse: {
             error: string;
+            /** @description Stable machine-readable error code. */
+            code?: string;
         };
         PageMeta: {
             /** @description Whether more rows are available after this page. */

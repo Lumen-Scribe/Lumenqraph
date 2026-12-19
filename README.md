@@ -51,6 +51,7 @@ Indexing Stellar **mainnet** right now. Below: the [Aquarius AMM](https://aqua.n
 - [Roadmap](#roadmap)
 - [Known limitations](#known-limitations)
 - [Troubleshooting & FAQ](docs/TROUBLESHOOTING.md)
+- [Operational runbooks](docs/runbooks/README.md)
 - [Explorer UI & Configuration](docs/EXPLORER.md)
 - [Migration Rollback Strategy](docs/MIGRATIONS.md)
 - [Upgrading Between Versions](docs/UPGRADING.md)
@@ -729,6 +730,18 @@ Run three long-lived processes against one Postgres, plus the optional MCP serve
 Scrape `GET /metrics` and alert on `lumenqraph_indexer_lag_ledgers` climbing. For managed Postgres, point `DATABASE_URL` at Neon or Supabase. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for scaling notes (RPC providers, Redis-backed rate limiting, caching).
 
 When upgrading a running deployment, always consult [docs/UPGRADING.md](docs/UPGRADING.md) for breaking changes, required env var additions, and the database migration log for each release.
+
+### Operational runbooks
+
+Every alert in [`monitoring/prometheus_alerts.yml`](monitoring/prometheus_alerts.yml) links to a task-oriented runbook under [`docs/runbooks/`](docs/runbooks/README.md) with symptoms, diagnosis queries, remediation steps, verification and rollback. Start at the [runbook index](docs/runbooks/README.md), or jump straight to a procedure:
+
+| Situation | Runbook |
+| --- | --- |
+| Indexer stopped advancing / lag climbing | [Stuck indexer](docs/runbooks/stuck-indexer.md) |
+| Ledger ranges skipped and not yet recovered | [Missed ranges](docs/runbooks/missed-ranges.md) |
+| Webhook deliveries piling up or endpoints auto-disabled | [Webhook backlog](docs/runbooks/webhook-backlog.md) |
+| Rotating `WEBHOOK_ENCRYPTION_KEY` | [Key rotation](docs/runbooks/key-rotation.md) |
+| Restoring Postgres from backup | [Database restore](docs/runbooks/database-restore.md) |
 
 ## Project structure
 

@@ -335,6 +335,19 @@ Example errors:
 | **Services** | Indexer |
 | **Tradeoff** | **Historical Depth** vs **Database Size**: 0 = unbounded (disk is yours to manage). N > 0 = keep only last N ledgers, pruning older events and state snapshots (newest version per key always kept). Example: ~500 events/ledger at busy contracts, so 120960 ledgers ≈ 60M events ≈ ~50GB disk. Recommended: Tune to your database size cap; free-tier Postgres (~500MB) ≈ 0 ledgers or aggressive retention |
 
+**Mutually exclusive with `RETENTION_DAYS`:** set at most one of `RETENTION_LEDGERS` and `RETENTION_DAYS`. If both are set (non-zero), the indexer fails at startup with an error naming both variables.
+
+#### `RETENTION_DAYS`
+| Property | Value |
+|----------|-------|
+| **Default** | unset (disabled, keep all history) |
+| **Example** | `RETENTION_DAYS=30` |
+| **Valid Range** | Positive integer days (≥ 1) |
+| **Services** | Indexer |
+| **Tradeoff** | **Historical Depth** vs **Database Size**: Prunes events whose `events.ledger_closed_at` is older than `now() - RETENTION_DAYS days`, using the authoritative close time stored with each event rather than a ledger-count approximation. This avoids the hand-converted ledger arithmetic (which drifts whenever the close time differs from ~5 s/ledger) and lets retention be reviewed at a glance. Uses the same batching and FK-safe pruning logic as `RETENTION_LEDGERS` (see the webhook delivery interaction below). Recommended: pick whichever unit you plan with — days for time-based policies, ledgers for exact ledger windows |
+
+**Mutually exclusive with `RETENTION_LEDGERS`:** setting both fails startup. The effective cutoff ledger derived from the time-based cutoff is reported in the indexer logs and exported as the `lumenqraph_indexer_retention_cutoff_ledger` metric.
+
 **Webhook delivery interaction:** `webhook_deliveries.event_id` references `events` with `ON DELETE RESTRICT`, so an event cannot be deleted while any delivery row points at it. The pruner applies this policy:
 
 - **Events with only `delivered` or `failed` deliveries** are pruned together with those delivery rows, in the same transaction. The removed deliveries are counted by the `lumenqraph_indexer_webhook_deliveries_dropped_by_retention_total` metric, so delivery history for pruned events is shorter than `WEBHOOK_DELIVERY_RETENTION_DAYS` — retention wins over delivery history for out-of-window events.
@@ -804,7 +817,7 @@ EVENT_TOPIC_FILTERS=[["transfer","*","*"]]  # Optional: push topic filters down 
 POLL_INTERVAL_SECS=5
 PAGE_SIZE=1000
 MAX_CATCHUP_LEDGERS=4000
-RETENTION_LEDGERS=120960  # 7 days
+RETENTION_DAYS=30  # or RETENTION_LEDGERS=120960 — set only one
 
 # Logging
 RUST_LOG=info,lumenqraph_indexer=warn,lumenqraph_api=warn,lumenqraph_webhooks=warn
@@ -840,6 +853,8 @@ redacted) is logged at startup. Examples of validation errors:
 ❌ PAGE_SIZE 10001 out of range [1, 10000]; clamping to 10000
 ❌ POLL_INTERVAL_SECS cannot be zero; clamping to 1
 ❌ RETENTION_LEDGERS cannot be negative; clamping to 0
+❌ RETENTION_DAYS and RETENTION_LEDGERS are mutually exclusive; set only one
+❌ RETENTION_DAYS=0 out of range [1, ∞]
 ❌ BALANCE_KEY_DURABILITY "invalid" not recognized; expected "persistent" or "temporary"
 ❌ MAX_STATE_KEYS_PER_CYCLE 0 out of range [1, 100000]; clamping to 1
 ❌ MAX_STATE_CONTRACTS_PER_CYCLE 0 out of range [1, 10000]; clamping to 1
@@ -901,6 +916,6 @@ cargo deny check
 
 - [WEBHOOKS.md](WEBHOOKS.md) — Webhook-specific configuration
 - [SECURITY_MODEL.md](SECURITY_MODEL.md) — Security hardening checklist
-- [SCHEMA.md](SCHEMA.md) — Database schema (affected by KEY_INDEXING, STATE_INDEXING, RETENTION_LEDGERS, EVENT_TOPIC_FILTERS)
+- [SCHEMA.md](SCHEMA.md) — Database schema (affected by KEY_INDEXING, STATE_INDEXING, RETENTION_LEDGERS, RETENTION_DAYS, EVENT_TOPIC_FILTERS)
 - [DEPLOYMENT.md](DEPLOYMENT.md) — Production deployment guide
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Common configuration issues and fixes

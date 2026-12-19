@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static DEFERRED_STATE_CONTRACTS: AtomicU64 = AtomicU64::new(0);
 static DEFERRED_STATE_KEYS: AtomicU64 = AtomicU64::new(0);
 static HEARTBEAT_TIMESTAMP_SECONDS: AtomicU64 = AtomicU64::new(0);
+static RETENTION_CUTOFF_LEDGER: AtomicU64 = AtomicU64::new(0);
 
 /// Record the current Unix timestamp (in seconds) as the poll-loop heartbeat.
 pub fn record_heartbeat() {
@@ -33,6 +34,11 @@ pub fn record_deferred_state_keys(n: u64) {
     DEFERRED_STATE_KEYS.store(n, Ordering::Relaxed);
 }
 
+/// Record the effective retention cutoff ledger (rows at or below it are pruned).
+pub fn record_retention_cutoff_ledger(ledger: i64) {
+    RETENTION_CUTOFF_LEDGER.store(ledger.max(0) as u64, Ordering::Relaxed);
+}
+
 /// Append the gauges in Prometheus text format.
 pub fn render(body: &mut String) {
     for (name, help, value) in [
@@ -50,6 +56,11 @@ pub fn render(body: &mut String) {
             "lumenqraph_indexer_heartbeat_timestamp_seconds",
             "Unix timestamp in seconds of the last poll loop iteration",
             &HEARTBEAT_TIMESTAMP_SECONDS,
+        ),
+        (
+            "lumenqraph_indexer_retention_cutoff_ledger",
+            "Effective retention cutoff ledger; rows at or below it are pruned",
+            &RETENTION_CUTOFF_LEDGER,
         ),
     ] {
         body.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
@@ -83,5 +94,19 @@ mod tests {
             .parse()
             .expect("valid u64");
         assert!(ts > 1_700_000_000);
+    }
+
+    #[test]
+    fn retention_cutoff_ledger_updates_and_renders() {
+        record_retention_cutoff_ledger(12_345);
+        let mut body = String::new();
+        render(&mut body);
+        assert!(body.contains("# TYPE lumenqraph_indexer_retention_cutoff_ledger gauge"));
+        assert!(body.contains("lumenqraph_indexer_retention_cutoff_ledger 12345\n"));
+
+        record_retention_cutoff_ledger(67_890);
+        let mut body_updated = String::new();
+        render(&mut body_updated);
+        assert!(body_updated.contains("lumenqraph_indexer_retention_cutoff_ledger 67890\n"));
     }
 }

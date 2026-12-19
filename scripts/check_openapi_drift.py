@@ -21,6 +21,9 @@ What is checked:
     - HTTP methods per path.
     - Query and path parameter names per operation.
     - Required response status codes per operation.
+    - Schema properties for the webhook models (`WebhookSubscription`,
+      `CreateWebhookRequest`, `UpdateWebhookRequest`): the server's serialized
+      field names must match the committed schema properties.
 
 What is intentionally NOT checked:
     - Free-text descriptions, summaries, and examples (cosmetic, not contract).
@@ -31,6 +34,13 @@ What is intentionally NOT checked:
 import json
 import sys
 import yaml  # PyYAML; available in GitHub Actions ubuntu-latest
+
+# Schemas whose property sets must match the server's serialized fields.
+WEBHOOK_SCHEMAS = (
+    "WebhookSubscription",
+    "CreateWebhookRequest",
+    "UpdateWebhookRequest",
+)
 
 
 def load(path: str) -> dict:
@@ -63,6 +73,14 @@ def param_names(op: dict) -> set[str]:
 
 def response_codes(op: dict) -> set[str]:
     return set((op.get("responses") or {}).keys())
+
+
+def schema_properties(spec: dict, name: str) -> set[str] | None:
+    """Return the property names of a named schema, or None if absent."""
+    schema = ((spec.get("components") or {}).get("schemas") or {}).get(name)
+    if not isinstance(schema, dict):
+        return None
+    return set((schema.get("properties") or {}).keys())
 
 
 def main() -> int:
@@ -109,6 +127,36 @@ def main() -> int:
         for p in sorted(g_params - c_params):
             drifts.append(
                 f"PARAM added in generated (undocumented): {key[1]} {key[0]} -> param '{p}'"
+            )
+
+    # ---- webhook schema property drift ---------------------------------------
+    for schema_name in WEBHOOK_SCHEMAS:
+        c_props = schema_properties(committed, schema_name)
+        g_props = schema_properties(generated, schema_name)
+
+        if c_props is None and g_props is None:
+            continue
+        if c_props is None:
+            drifts.append(
+                f"SCHEMA missing in committed: {schema_name} "
+                f"(generated has properties {sorted(g_props)})"
+            )
+            continue
+        if g_props is None:
+            drifts.append(
+                f"SCHEMA missing in generated: {schema_name} "
+                f"(committed has properties {sorted(c_props)})"
+            )
+            continue
+
+        for p in sorted(c_props - g_props):
+            drifts.append(
+                f"SCHEMA property removed from generated: {schema_name} -> '{p}'"
+            )
+        for p in sorted(g_props - c_props):
+            drifts.append(
+                f"SCHEMA property added in generated (undocumented): "
+                f"{schema_name} -> '{p}'"
             )
 
     if drifts:

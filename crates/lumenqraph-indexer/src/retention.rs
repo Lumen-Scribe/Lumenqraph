@@ -152,6 +152,200 @@ pub async fn prune(pool: &PgPool, tip: i64, retention_ledgers: i64) -> anyhow::R
     Ok(total)
 }
 
+/// Delete indexed data older than `retention_days` days, using the authoritative
+/// `ledger_closed_at` timestamp rather than a ledger count.
+///
+/// Returns the total rows deleted. The effective cutoff ledger (the highest
+/// ledger whose rows fell outside the time window) is logged so operators can
+/// see what the day-based window maps to on the current chain.
+pub async fn prune_by_days(pool: &PgPool, retention_days: i64) -> anyhow::Result<u64> {
+    if retention_days <= 0 {
+        return Ok(0);
+    }
+
+    // The effective cutoff ledger: the highest ledger with a row older than the
+    // window. Reported in logs so the day-based window can be reviewed against
+    // the chain's actual close times.
+    let cutoff_ledger: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(ledger) FROM events
+          WHERE ledger_closed_at < now() - make_interval(days => $1)",
+    )
+    .bind(retention_days)
+    .fetch_one(pool)
+    .await?;
+
+    let mut failures = 0usize;
+
+    let events = match prune_events_by_days(pool, retention_days).await {
+        Ok(n) => n,
+        Err(err) => {
+            failures += 1;
+            warn!(retention_days, error = %err, "retention: events prune failed");
+            0
+        }
+    };
+
+    // `ledger < MAX(ledger) for this key` is what spares the current version:
+    // the newest row can never satisfy it.
+    let state = match prune_batched_by_days(
+        pool,
+        "DELETE FROM contract_state WHERE ctid IN (
+             SELECT cs.ctid FROM contract_state cs
+              WHERE cs.ledger_closed_at < now() - make_interval(days => $1)
+                AND cs.ledger < (
+                    SELECT MAX(x.ledger) FROM contract_state x
+                     WHERE x.contract_id = cs.contract_id
+                )
+              LIMIT $2
+         )",
+        retention_days,
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(err) => {
+            failures += 1;
+            warn!(retention_days, error = %err, "retention: contract_state prune failed");
+            0
+        }
+    };
+
+    let data = match prune_batched_by_days(
+        pool,
+        "DELETE FROM contract_data WHERE ctid IN (
+             SELECT cd.ctid FROM contract_data cd
+              WHERE cd.ledger_closed_at < now() - make_interval(days => $1)
+                AND cd.ledger < (
+                    SELECT MAX(x.ledger) FROM contract_data x
+                     WHERE x.contract_id = cd.contract_id
+                       AND x.key_hash = cd.key_hash
+                )
+              LIMIT $2
+         )",
+        retention_days,
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(err) => {
+            failures += 1;
+            warn!(retention_days, error = %err, "retention: contract_data prune failed");
+            0
+        }
+    };
+
+    let total = events + state + data;
+    if total > 0 {
+        info!(
+            retention_days,
+            cutoff_ledger = cutoff_ledger,
+            events, state, data, "pruned history outside the time-based retention window"
+        );
+    }
+    Ok(total)
+}
+
+/// Prune events older than `retention_days` days, deleting their
+/// delivered/failed webhook deliveries first (the FK is `ON DELETE RESTRICT`,
+/// so they cannot cascade).
+async fn prune_events_by_days(pool: &PgPool, retention_days: i64) -> anyhow::Result<u64> {
+    let mut deleted = 0u64;
+    let mut dropped_deliveries = 0u64;
+    for _ in 0..MAX_BATCHES {
+        let mut tx = pool.begin().await?;
+
+        let dropped = sqlx::query(
+            "DELETE FROM webhook_deliveries wd
+              WHERE NOT (
+                    wd.status = 'pending'
+                    AND EXISTS (
+                        SELECT 1 FROM webhook_subscriptions ws
+                         WHERE ws.id = wd.subscription_id
+                           AND ws.active
+                           AND ws.auto_disabled_at IS NULL
+                    )
+                )
+                AND wd.event_id IN (
+                    SELECT e.event_id FROM events e
+                     WHERE e.ledger_closed_at < now() - make_interval(days => $1)
+                     LIMIT $2
+                )",
+        )
+        .bind(retention_days)
+        .bind(BATCH)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        let n = sqlx::query(
+            "DELETE FROM events WHERE event_id IN (
+                 SELECT e.event_id FROM events e
+                  WHERE e.ledger_closed_at < now() - make_interval(days => $1)
+                    AND NOT EXISTS (
+                        SELECT 1
+                          FROM webhook_deliveries wd
+                          JOIN webhook_subscriptions ws ON ws.id = wd.subscription_id
+                         WHERE wd.event_id = e.event_id
+                           AND wd.status = 'pending'
+                           AND ws.active
+                           AND ws.auto_disabled_at IS NULL
+                    )
+                  ORDER BY e.ledger
+                  LIMIT $2
+             )",
+        )
+        .bind(retention_days)
+        .bind(BATCH)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        tx.commit().await?;
+
+        dropped_deliveries += dropped;
+        deleted += n;
+        if n < BATCH as u64 && dropped < BATCH as u64 {
+            break;
+        }
+    }
+
+    if dropped_deliveries > 0 {
+        WEBHOOK_DELIVERIES_DROPPED_BY_RETENTION
+            .fetch_add(dropped_deliveries, std::sync::atomic::Ordering::Relaxed);
+        warn!(
+            retention_days,
+            dropped = dropped_deliveries,
+            "retention dropped delivered/failed webhook deliveries for out-of-window events"
+        );
+    }
+
+    Ok(deleted)
+}
+
+/// Run `sql` (bound: $1 = retention days, $2 = batch size) until it stops
+/// deleting or hits the per-pass ceiling.
+async fn prune_batched_by_days(pool: &PgPool, sql: &str, retention_days: i64) -> anyhow::Result<u64> {
+    let mut deleted = 0u64;
+    for _ in 0..MAX_BATCHES {
+        let n = sqlx::query(sql)
+            .bind(retention_days)
+            .bind(BATCH)
+            .execute(pool)
+            .await?
+            .rows_affected();
+        deleted += n;
+        if n < BATCH as u64 {
+            return Ok(deleted);
+        }
+    }
+    warn!(
+        deleted,
+        retention_days,
+        "retention pass hit its batch ceiling; more rows remain (will continue next pass)"
+    );
+    Ok(deleted)
+}
+
 /// Prune out-of-window events, deleting their delivered/failed webhook
 /// deliveries first (the FK is `ON DELETE RESTRICT`, so they cannot cascade).
 ///
@@ -973,6 +1167,62 @@ mod tests {
             .await,
             1,
             "a healthy upgrade subscriber must not be auto-disabled by pruning"
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue #891: time-based retention (`RETENTION_DAYS`)
+    // -------------------------------------------------------------------------
+
+    async fn insert_event_at(pool: &PgPool, id: &str, ledger: i64, closed_at: &str) {
+        sqlx::query(
+            "INSERT INTO events (event_id, contract_id, ledger, ledger_closed_at, event_type,
+                                 topics, event_name, value, tx_hash, in_successful_call, paging_token)
+             VALUES ($1,'C1',$2,$3::timestamptz,'contract','[]','transfer','v','tx',true,$1)",
+        )
+        .bind(id)
+        .bind(ledger)
+        .bind(closed_at)
+        .execute(pool)
+        .await
+        .expect("insert event");
+        sqlx::query(
+            "INSERT INTO token_transfers (event_id, contract_id, from_addr, to_addr, amount, ledger, ledger_closed_at)
+             VALUES ($1,'C1','GA','GB','1',$2,$3::timestamptz)",
+        )
+        .bind(id)
+        .bind(ledger)
+        .bind(closed_at)
+        .execute(pool)
+        .await
+        .expect("insert transfer");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs postgres"]
+    async fn prune_by_days_drops_events_older_than_the_window() {
+        let pool = fixture().await;
+        // 40 days ago and 1 day ago, relative to now().
+        insert_event_at(&pool, "old", 100, "now() - interval '40 days'").await;
+        insert_event_at(&pool, "new", 900, "now() - interval '1 day'").await;
+
+        let deleted = prune_by_days(&pool, 30).await.expect("prune_by_days");
+
+        assert_eq!(deleted, 1, "only the event older than 30 days should go");
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM events WHERE event_id='new'").await,
+            1,
+            "in-window event must survive"
+        );
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM events WHERE event_id='old'").await,
+            0,
+            "out-of-window event must be removed"
+        );
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM token_transfers").await,
+            1,
+            "the pruned event's transfer should cascade away with it"
         );
     }
 

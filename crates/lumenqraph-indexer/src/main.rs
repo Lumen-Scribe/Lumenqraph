@@ -353,6 +353,8 @@ async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     lumenqraph_core::telemetry::init_tracing();
 
+    // `Config::from_env` rejects RETENTION_DAYS and RETENTION_LEDGERS set
+    // together (#891); the error propagates and the process exits non-zero.
     let config = Config::from_env().context("failed to load config")?;
 
     // Refuse (or warn about) index-all combined with state/key indexing before
