@@ -274,10 +274,21 @@ async fn main() -> anyhow::Result<()> {
     };
     let pool = lumenqraph_core::db::connect_with_retry(&database_url, &db).await?;
 
-    let rpc_url = resolve_rpc_url(&pool, std::env::var("RPC_URL").ok()).await?;
+    let rpc_urls = {
+        let configured = std::env::var("RPC_URL").ok();
+        let urls = rpc::parse_rpc_urls(configured.as_deref());
+        if urls.is_empty() {
+            vec![resolve_rpc_url(&pool, configured).await?]
+        } else {
+            urls
+        }
+    };
+    let rpc_headers = rpc::parse_rpc_headers(
+        &std::env::var("RPC_HEADERS").unwrap_or_default(),
+    )?;
     let state = State {
         pool,
-        rpc: RpcClient::new(rpc_url, rpc_timeout_secs),
+        rpc: RpcClient::with_urls_and_headers(rpc_urls, rpc_timeout_secs, rpc_headers),
         rpc_limiter: rpc::RpcRateLimiter::new(rpc_rate_limit_per_min),
         auth_token,
         sessions: http_bind

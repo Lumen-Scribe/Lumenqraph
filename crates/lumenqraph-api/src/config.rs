@@ -67,6 +67,8 @@ pub struct ApiConfig {
     pub db: DbConfig,
     pub bind_addr: String,
     pub rpc_url: String,
+    pub rpc_urls: Vec<String>,
+    pub rpc_headers: reqwest::header::HeaderMap,
     pub rpc_timeout_secs: u64,
     pub request_timeout_secs: u64,
     pub shutdown_timeout_secs: u64,
@@ -138,6 +140,17 @@ impl ApiConfig {
         let cors_allowed_origins = env_string("CORS_ALLOWED_ORIGINS", "");
         parse_cors_origins(&cors_allowed_origins)?;
 
+        let rpc_url_env = std::env::var("RPC_URL").ok();
+        let rpc_urls = crate::rpc::parse_rpc_urls(rpc_url_env.as_deref());
+        if rpc_urls.is_empty() {
+            return Err(anyhow::anyhow!(
+                "at least one RPC endpoint is required: set RPC_URL or RPC_URLS"
+            ));
+        }
+        let rpc_url = rpc_urls[0].clone();
+        let rpc_headers =
+            crate::rpc::parse_rpc_headers(&std::env::var("RPC_HEADERS").unwrap_or_default())?;
+
         let proxy_defaults = ProxyConfig::default();
 
         Ok(Self {
@@ -150,7 +163,9 @@ impl ApiConfig {
                 connect_retries: env_range("DATABASE_CONNECT_RETRIES", 30, 0, 10_000)?,
             },
             bind_addr: env_string("API_BIND_ADDR", "0.0.0.0:8080"),
-            rpc_url: std::env::var("RPC_URL").context("missing RPC_URL")?,
+            rpc_url: rpc_url.clone(),
+            rpc_urls,
+            rpc_headers,
             rpc_timeout_secs: env_range("RPC_TIMEOUT_SECS", 30, 1, 3_600)?,
             request_timeout_secs: env_range("API_REQUEST_TIMEOUT_SECS", 60, 1, 3_600)?,
             shutdown_timeout_secs: env_range("API_SHUTDOWN_TIMEOUT_SECS", 30, 1, 3_600)?,
@@ -274,6 +289,8 @@ impl ApiConfig {
             },
             bind_addr: "127.0.0.1:0".into(),
             rpc_url: "http://127.0.0.1:26657".into(),
+            rpc_urls: vec!["http://127.0.0.1:26657".into()],
+            rpc_headers: reqwest::header::HeaderMap::new(),
             rpc_timeout_secs: 30,
             request_timeout_secs: 60,
             shutdown_timeout_secs: 30,
@@ -330,6 +347,8 @@ impl fmt::Debug for ApiConfig {
             db,
             bind_addr,
             rpc_url,
+            rpc_urls,
+            rpc_headers,
             rpc_timeout_secs,
             request_timeout_secs,
             shutdown_timeout_secs,
@@ -369,6 +388,8 @@ impl fmt::Debug for ApiConfig {
             .field("db", db)
             .field("bind_addr", bind_addr)
             .field("rpc_url", &redact_url(rpc_url))
+            .field("rpc_urls", &rpc_urls.iter().map(|url| redact_url(url)).collect::<Vec<_>>())
+            .field("rpc_headers", &rpc_headers.keys().collect::<Vec<_>>())
             .field("rpc_timeout_secs", rpc_timeout_secs)
             .field("request_timeout_secs", request_timeout_secs)
             .field("shutdown_timeout_secs", shutdown_timeout_secs)

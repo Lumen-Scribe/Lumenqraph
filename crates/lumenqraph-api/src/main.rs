@@ -230,7 +230,11 @@ async fn main() -> anyhow::Result<()> {
         anon_rate_limit: config.anon_rate_limit,
         limiter,
         http_requests: Arc::new(AtomicU64::new(0)),
-        rpc: rpc::RpcClient::new(config.rpc_url.clone(), config.rpc_timeout_secs),
+        rpc: rpc::RpcClient::with_urls_and_headers(
+            config.rpc_urls.clone(),
+            config.rpc_timeout_secs,
+            config.rpc_headers.clone(),
+        ),
         specs: Arc::new(specs::SpecCache::new()),
         mounts: Arc::new(config.mounts.clone()),
         rpc_limiter,

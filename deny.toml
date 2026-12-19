@@ -2,9 +2,7 @@
 # The schema is version 2, supported by current cargo-deny releases.
 
 [advisories]
-vulnerability = "deny"
-unmaintained = "warn"
-notice = "warn"
+unmaintained = "workspace"
 ignore = []
 
 [licenses]
@@ -13,7 +11,6 @@ confidence-threshold = 0.8
 allow = [
     "MIT",
     "Apache-2.0",
-    "Apache-2.0 OR MIT",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
@@ -27,9 +24,6 @@ deny = ["GPL-2.0", "GPL-3.0", "AGPL-3.0"]
 
 [bans]
 multiple-versions = "warn"
-deprecated = "warn"
-unmaintained = "warn"
-highest-ranking = false
 wildcards = "allow"
 # reqwest/rustls currently resolve two compatible webpki-roots lines. Keep the
 # duplicate visible as a warning while allowing the security gate to pass until
