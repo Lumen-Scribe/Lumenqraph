@@ -282,6 +282,15 @@ impl SpecCache {
         );
     }
 
+    /// Seed a historical version directly, bypassing the database. Used only
+    /// in handler tests (#865), like [`Self::seed`] for the current entry.
+    #[cfg(test)]
+    pub fn seed_version(&self, contract_id: &str, version: i32, spec: CachedSpec) {
+        self.versions
+            .lock()
+            .put((contract_id.to_string(), version), Arc::new(spec));
+    }
+
     /// A seeded entry, if present. Seeded entries never expire in tests.
     #[cfg(test)]
     fn seeded(&self, contract_id: &str) -> Option<Arc<CachedSpec>> {

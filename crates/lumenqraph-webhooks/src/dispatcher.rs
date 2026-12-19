@@ -18,8 +18,10 @@ use rand::Rng;
 use sha2::Sha256;
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -902,11 +904,72 @@ fn sign_payload(secret: &str, signed_payload: &str) -> anyhow::Result<String> {
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
-async fn send(d: &DueDelivery, config: &Config) -> anyhow::Result<DeliveryOutcome> {
-    validate_webhook_url_at_delivery(&d.url)
-        .await
-        .map_err(|e| anyhow::anyhow!("URL validation failed at delivery: {}", e))?;
+/// How long a validated delivery IP is reused for its host (#868). Within the
+/// window a burst of deliveries to one host shares a single DNS resolution;
+/// the pinned IP was fully validated (every resolved address public) when it
+/// was cached, so reusing it cannot weaken the SSRF guard.
+const VALIDATED_IP_CACHE_TTL: StdDuration = StdDuration::from_secs(30);
+/// Upper bound on cached hosts; expired entries are dropped first, then the
+/// whole cache, so the map stays bounded however many hosts are seen.
+const VALIDATED_IP_CACHE_MAX_HOSTS: usize = 1024;
 
+static VALIDATED_IP_CACHE: std::sync::OnceLock<
+    tokio::sync::Mutex<HashMap<String, (IpAddr, Instant)>>,
+> = std::sync::OnceLock::new();
+
+fn validated_ip_cache() -> &'static tokio::sync::Mutex<HashMap<String, (IpAddr, Instant)>> {
+    VALIDATED_IP_CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+/// Resolve and validate a delivery URL exactly once, returning the IP to pin.
+///
+/// The result is cached per host for [`VALIDATED_IP_CACHE_TTL`] and the cache
+/// lock is held across the lookup, so concurrent deliveries to the same host
+/// single-flight on one resolution instead of racing their own (#868). URLs
+/// with no parseable host fall through to the validator, which reports the
+/// same error as before. Failures are never cached.
+async fn validated_ip_for_delivery(url: &str) -> anyhow::Result<IpAddr> {
+    let parsed = Url::parse(url).ok();
+    // The cache must never bypass the validator's non-DNS checks (credentials
+    // in the URL are rejected at creation and re-checked here).
+    if let Some(parsed) = &parsed {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(anyhow::anyhow!(
+                "URL validation failed at delivery: url must not contain credentials"
+            ));
+        }
+    }
+    let host = parsed.and_then(|parsed| parsed.host_str().map(str::to_owned));
+    let Some(host) = host else {
+        return validate_webhook_url_at_delivery(url)
+            .await
+            .map_err(|e| anyhow::anyhow!("URL validation failed at delivery: {e}"));
+    };
+
+    let mut cache = validated_ip_cache().lock().await;
+    if let Some(&(ip, expires_at)) = cache.get(&host) {
+        if expires_at > Instant::now() {
+            return Ok(ip);
+        }
+        cache.remove(&host);
+    }
+
+    let ip = validate_webhook_url_at_delivery(url)
+        .await
+        .map_err(|e| anyhow::anyhow!("URL validation failed at delivery: {e}"))?;
+
+    if cache.len() >= VALIDATED_IP_CACHE_MAX_HOSTS {
+        let now = Instant::now();
+        cache.retain(|_, &mut (_, expires_at)| expires_at > now);
+        if cache.len() >= VALIDATED_IP_CACHE_MAX_HOSTS {
+            cache.clear();
+        }
+    }
+    cache.insert(host, (ip, Instant::now() + VALIDATED_IP_CACHE_TTL));
+    Ok(ip)
+}
+
+async fn send(d: &DueDelivery, config: &Config) -> anyhow::Result<DeliveryOutcome> {
     let secret = d
         .secret
         .as_ref()
@@ -938,9 +1001,10 @@ async fn send(d: &DueDelivery, config: &Config) -> anyhow::Result<DeliveryOutcom
 
     let parsed_url = Url::parse(&d.url).context("failed to parse URL")?;
     let host = parsed_url.host_str().context("URL must have a host")?;
-    let validated_ip = validate_webhook_url_at_delivery(&d.url)
-        .await
-        .map_err(|e| anyhow::anyhow!(e))?;
+    // The single resolution for this delivery: the IP validated here is the
+    // IP pinned below, so the check and the connection can never disagree
+    // (#868). Cached per host, so bursts to one host share one lookup.
+    let validated_ip = validated_ip_for_delivery(&d.url).await?;
     // Pin the validated IP, but keep the same hardening as `build_delivery_client`:
     // never follow redirects (SSRF guard, #447/#615) and bound connect/total time.
     let client = reqwest::Client::builder()
@@ -1567,6 +1631,54 @@ pub(crate) mod tests {
         );
     }
 
+    /// #867 — the claim statement joins each delivery to its event/upgrade
+    /// row, so `fetch_due` returns both kinds with envelopes already built
+    /// and `send()` never re-reads the source row.
+    #[tokio::test]
+    #[ignore = "needs postgres"]
+    async fn fetch_due_claims_event_and_upgrade_deliveries_with_populated_envelopes() {
+        let pool = fixture().await;
+        subscribe(&pool, "event", None, "test-key").await;
+        subscribe(&pool, "upgrade", None, "test-key").await;
+        add_event(&pool, "e-claim-1").await;
+        add_version(&pool, 1, false).await;
+        add_version(&pool, 2, true).await;
+
+        assert_eq!(enqueue(&pool, 100).await.unwrap(), 2);
+
+        let due = fetch_due(&pool, 100, "test-key").await.unwrap();
+        assert_eq!(due.len(), 2);
+
+        let event = due
+            .iter()
+            .find(|d| d.event_id.as_deref() == Some("e-claim-1"))
+            .expect("the event delivery was claimed");
+        let envelope = event
+            .envelope
+            .as_ref()
+            .expect("event envelope populated by the claim query");
+        assert_eq!(envelope.payload_type, "contract.event");
+        assert_eq!(
+            envelope.data["event_id"],
+            serde_json::json!("e-claim-1"),
+            "event payload comes from the joined events row"
+        );
+        assert_eq!(envelope.data["contract_id"], serde_json::json!("C1"));
+
+        let upgrade = due
+            .iter()
+            .find(|d| d.upgrade_id == Some(2))
+            .expect("the upgrade delivery was claimed");
+        let envelope = upgrade
+            .envelope
+            .as_ref()
+            .expect("upgrade envelope populated by the claim query");
+        assert_eq!(envelope.payload_type, "contract.upgraded");
+        assert_eq!(envelope.data["contract_id"], serde_json::json!("C1"));
+        assert_eq!(envelope.data["version"], serde_json::json!(2));
+        assert_eq!(envelope.data["breaking"], serde_json::json!(true));
+    }
+
     #[test]
     fn jittered_backoff_spreads_retries_across_the_window() {
         use rand::SeedableRng;
@@ -1792,5 +1904,80 @@ mod rotation_signature_tests {
         let previous = sign_payload("old-secret", payload).unwrap();
         assert_ne!(current, previous);
         assert_eq!(current, sign_payload("new-secret", payload).unwrap());
+    }
+}
+
+/// #868 — one validated resolution per delivery, shared across a burst to
+/// the same host. The hosts used here do not resolve, so a cache hit is the
+/// only way these calls can succeed: no DNS lookup happens at all.
+#[cfg(test)]
+mod validated_ip_cache_tests {
+    use super::*;
+
+    async fn store(host: &str, ip: IpAddr, expires_at: Instant) {
+        validated_ip_cache()
+            .lock()
+            .await
+            .insert(host.to_string(), (ip, expires_at));
+    }
+
+    #[tokio::test]
+    async fn cached_validated_ip_is_reused_without_resolving_again() {
+        let ip: IpAddr = "93.184.216.34".parse().unwrap();
+        store(
+            "cache-hit-868.invalid",
+            ip,
+            Instant::now() + VALIDATED_IP_CACHE_TTL,
+        )
+        .await;
+
+        // `.invalid` never resolves, so returning the cached IP — twice —
+        // proves neither call performed a lookup.
+        for _ in 0..2 {
+            assert_eq!(
+                validated_ip_for_delivery("https://cache-hit-868.invalid/hook")
+                    .await
+                    .unwrap(),
+                ip
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn burst_of_deliveries_to_one_host_shares_the_cached_ip() {
+        let ip: IpAddr = "93.184.216.34".parse().unwrap();
+        store(
+            "cache-burst-868.invalid",
+            ip,
+            Instant::now() + VALIDATED_IP_CACHE_TTL,
+        )
+        .await;
+
+        let results = futures::future::join_all((0..100).map(|_| {
+            validated_ip_for_delivery("https://cache-burst-868.invalid/hook")
+        }))
+        .await;
+        assert!(
+            results.iter().all(|r| *r.as_ref().unwrap() == ip),
+            "every delivery in the burst pins the one validated IP"
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_cache_entry_is_not_served() {
+        let expired_at = Instant::now()
+            .checked_sub(VALIDATED_IP_CACHE_TTL)
+            .unwrap_or_else(Instant::now);
+        store("cache-expired-868.invalid", "93.184.216.34".parse().unwrap(), expired_at)
+            .await;
+
+        // The entry is expired, so the delivery falls through to real
+        // validation, which cannot resolve `.invalid` — the stale IP must
+        // never be pinned.
+        assert!(
+            validated_ip_for_delivery("https://cache-expired-868.invalid/hook")
+                .await
+                .is_err()
+        );
     }
 }
