@@ -293,3 +293,202 @@ pub struct ApiKey {
     pub revoked: bool,
     pub created_at: DateTime<Utc>,
 }
+
+#[cfg(test)]
+mod tests {
+    //! Serialisation contract for the shared models (#866): enum wire names
+    //! must stay lowercase (they mirror CHECK constraints), every model
+    //! round-trips, and older payloads missing newer optional fields — or
+    //! carrying unknown future fields — still parse.
+    use super::*;
+    use chrono::TimeZone;
+    use std::str::FromStr;
+
+    fn ts() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2024, 1, 2, 3, 4, 5).unwrap()
+    }
+
+    #[test]
+    fn event_type_round_trips_and_rejects_unknown_values() {
+        for (ty, wire) in [
+            (EventType::Contract, "contract"),
+            (EventType::System, "system"),
+            (EventType::Diagnostic, "diagnostic"),
+        ] {
+            assert_eq!(ty.as_str(), wire);
+            assert_eq!(EventType::from_str(wire).unwrap(), ty);
+            assert_eq!(serde_json::to_string(&ty).unwrap(), format!("\"{wire}\""));
+            assert_eq!(
+                serde_json::from_str::<EventType>(&format!("\"{wire}\"")).unwrap(),
+                ty
+            );
+        }
+        for unknown in ["Contract", "", "event", "other"] {
+            let err = EventType::from_str(unknown).unwrap_err();
+            assert!(err.contains("unknown event type"), "{unknown:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn mirrored_enums_use_lowercase_wire_names() {
+        use std::fmt::Debug;
+
+        fn check<T>(pairs: &[(T, &str)])
+        where
+            T: Clone + PartialEq + Debug + serde::Serialize + serde::de::DeserializeOwned,
+        {
+            for (value, wire) in pairs {
+                assert_eq!(
+                    serde_json::to_string(value).unwrap(),
+                    format!("\"{wire}\""),
+                    "{value:?}"
+                );
+                assert_eq!(
+                    serde_json::from_str::<T>(&format!("\"{wire}\"")).unwrap(),
+                    *value
+                );
+            }
+        }
+
+        check(&[
+            (NftEventKind::Mint, "mint"),
+            (NftEventKind::Transfer, "transfer"),
+            (NftEventKind::Burn, "burn"),
+        ]);
+        check(&[
+            (LiquidityEventKind::Add, "add"),
+            (LiquidityEventKind::Remove, "remove"),
+        ]);
+        check(&[
+            (WebhookDeliveryStatus::Pending, "pending"),
+            (WebhookDeliveryStatus::Delivered, "delivered"),
+            (WebhookDeliveryStatus::Failed, "failed"),
+        ]);
+        check(&[
+            (WebhookSubscriptionKind::Event, "event"),
+            (WebhookSubscriptionKind::Upgrade, "upgrade"),
+        ]);
+        check(&[
+            (ContractDataDurability::Persistent, "persistent"),
+            (ContractDataDurability::Temporary, "temporary"),
+        ]);
+        check(&[
+            (ContractDurability::Persistent, "persistent"),
+            (ContractDurability::Temporary, "temporary"),
+            (ContractDurability::Instance, "instance"),
+        ]);
+    }
+
+    fn subscription_json() -> serde_json::Value {
+        serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000001",
+            "url": "https://example.com/hook",
+            "kind": "event",
+            "contract_id": null,
+            "event_name": null,
+            "active": true,
+            "created_at": "2024-01-02T03:04:05Z",
+        })
+    }
+
+    #[test]
+    fn webhook_subscription_defaults_missing_optional_filters() {
+        // Payloads written before contract_ids/event_names/filter existed
+        // carry none of them; every one must default to `None`.
+        let sub: WebhookSubscription =
+            serde_json::from_value(subscription_json()).expect("legacy payload parses");
+        assert_eq!(sub.contract_ids, None);
+        assert_eq!(sub.event_names, None);
+        assert_eq!(sub.filter, None);
+        assert_eq!(sub.kind, WebhookSubscriptionKind::Event);
+        assert!(sub.active);
+    }
+
+    #[test]
+    fn webhook_subscription_tolerates_unknown_fields() {
+        let mut wire = subscription_json();
+        wire.as_object_mut()
+            .unwrap()
+            .insert("future_field".into(), serde_json::json!(42));
+        let sub: WebhookSubscription =
+            serde_json::from_value(wire).expect("unknown fields are ignored");
+        assert_eq!(sub.url, "https://example.com/hook");
+    }
+
+    #[test]
+    fn created_webhook_flattens_the_subscription_next_to_the_secret() {
+        let sub: WebhookSubscription = serde_json::from_value(subscription_json()).unwrap();
+        let created = CreatedWebhook {
+            subscription: sub,
+            secret: "whsec_one_time".to_string(),
+        };
+        let wire: serde_json::Value = serde_json::to_value(&created).unwrap();
+        assert_eq!(wire["secret"], serde_json::json!("whsec_one_time"));
+        assert_eq!(wire["url"], serde_json::json!("https://example.com/hook"));
+        assert_eq!(wire["kind"], serde_json::json!("event"));
+        assert!(
+            wire.get("subscription").is_none(),
+            "the subscription is flattened, not nested: {wire}"
+        );
+
+        let parsed: CreatedWebhook = serde_json::from_value(wire).unwrap();
+        assert_eq!(parsed.secret, "whsec_one_time");
+        assert_eq!(parsed.subscription.url, "https://example.com/hook");
+    }
+
+    #[test]
+    fn new_event_round_trips() {
+        let event = NewEvent {
+            event_id: "evt-1".to_string(),
+            contract_id: "C1".to_string(),
+            ledger: 99,
+            ledger_closed_at: ts(),
+            event_type: EventType::Contract,
+            topics: vec!["dHJhbnNmZXI=".to_string()],
+            decoded_topics: vec![serde_json::json!("transfer")],
+            event_name: Some("transfer".to_string()),
+            value: "AAAB".to_string(),
+            decoded_value: serde_json::json!({"amount": "5"}),
+            enriched: None,
+            tx_hash: "tx-1".to_string(),
+            in_successful_call: true,
+            paging_token: "tok-1".to_string(),
+        };
+        let parsed: NewEvent =
+            serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(parsed.event_id, event.event_id);
+        assert_eq!(parsed.ledger_closed_at, event.ledger_closed_at);
+        assert_eq!(parsed.event_type, EventType::Contract);
+        assert_eq!(parsed.topics, event.topics);
+        assert_eq!(parsed.decoded_topics, event.decoded_topics);
+        assert_eq!(parsed.decoded_value, event.decoded_value);
+        assert_eq!(parsed.enriched, None);
+        assert!(parsed.in_successful_call);
+    }
+
+    #[test]
+    fn token_transfer_round_trips_and_tolerates_unknown_fields() {
+        let mut wire = serde_json::json!({
+            "event_id": "evt-1",
+            "contract_id": "C1",
+            "from_addr": null,
+            "to_addr": "GTO",
+            "amount": "1000",
+            "kind": "mint",
+            "ledger": 7,
+            "ledger_closed_at": "2024-01-02T03:04:05Z",
+        });
+        let clean: TokenTransfer = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(clean.amount, "1000");
+        assert_eq!(clean.from_addr, None);
+        assert_eq!(clean.to_addr.as_deref(), Some("GTO"));
+
+        wire.as_object_mut()
+            .unwrap()
+            .insert("future_field".into(), serde_json::json!(true));
+        let with_future: TokenTransfer =
+            serde_json::from_value(wire).expect("unknown fields are ignored");
+        assert_eq!(with_future.kind, "mint");
+        assert_eq!(with_future.ledger, 7);
+    }
+}
