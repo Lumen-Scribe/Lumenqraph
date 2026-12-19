@@ -49,7 +49,6 @@ primary_region = "iad"
   MAX_CATCHUP_LEDGERS = "120"
   EXPLORER_DIR = "/app/explorer"
   # Migrations are applied by the release_command above.
-  SKIP_MIGRATIONS = "true"
 
 # HTTP is served only by the `api` process group. The indexer must run 24/7
 # (a sleeping poller falls behind the chain), so machines are never auto-stopped.
