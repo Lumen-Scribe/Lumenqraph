@@ -10,6 +10,24 @@ the platform `fetch`; Node 18+ or the browser).
 npm install @lumenqraph/sdk
 ```
 
+The package ships both ES module and CommonJS builds (#853), so it loads from
+either module system on every supported Node version (18+):
+
+```ts
+// ESM / TypeScript
+import { LumenqraphClient } from "@lumenqraph/sdk";
+```
+
+```js
+// CommonJS (Jest, older NestJS, serverless handlers, scripts)
+const { LumenqraphClient } = require("@lumenqraph/sdk");
+```
+
+Both builds expose the same API and ship their own type declarations. Load the
+package one way per process: the ESM and CommonJS builds are separate module
+instances, so a `LumenqraphError` thrown by one is not `instanceof` the class
+from the other.
+
 ## Quick start
 
 ```ts
@@ -43,6 +61,23 @@ const preview = await lq.simulate(contracts[0].contract_id, {
 // Retrieve a generated typed client for a contract.
 const sdkCode = await lq.generateSdk(contracts[0].contract_id, { lang: "ts" });
 ```
+
+## Client identification (#856)
+
+Every request, including `streamEvents`, carries
+`User-Agent: lumenqraph-sdk-js/<version>` so operators can see which SDK
+versions are calling the API. Add your own application name with the
+`userAgent` option:
+
+```ts
+const lq = new LumenqraphClient({
+  baseUrl: "http://localhost:8080",
+  userAgent: "my-indexer/1.4.0", // → "lumenqraph-sdk-js/0.1.0 my-indexer/1.4.0"
+});
+```
+
+The version is exported as `SDK_VERSION`. Browsers may drop `User-Agent`
+from `fetch` requests; server-side runtimes send it.
 
 ## Retry, backoff, and timeout (#81)
 
@@ -86,6 +121,27 @@ app.post("/hook", express.raw({ type: "*/*" }), async (req, res) => {
   res.sendStatus(200);
 });
 ```
+
+### Testing your receiver
+
+Once the receiver is deployed, ask the API to send it a signed `ping` and check
+the answer, then read the subscription back to confirm its state:
+
+```ts
+const hook = await lq.createWebhook({ url: "https://example.com/hook" });
+// store hook.secret — it is only returned here
+
+const ping = await lq.testWebhook(hook.id);
+if (!ping.delivered) {
+  console.error("receiver rejected the ping:", ping.status_code ?? ping.error);
+}
+
+const current = await lq.getWebhook(hook.id); // active, filters, auto-disable state
+```
+
+The ping is signed with the subscription secret exactly like a real delivery,
+so a receiver that uses `verifyWebhook` and answers `2xx` reports
+`delivered: true`.
 
 `verifyWebhook(rawBody, signatureHeader, secret): Promise<boolean>`
 
@@ -132,8 +188,10 @@ const data = await lq.graphql<{ transfers: { edges: { node: unknown }[] } }>(`
 | Method | Endpoint |
 | --- | --- |
 | `health()` | `GET /health` |
+| `livez()` / `readyz()` | `GET /livez` / `GET /readyz` |
 | `listContracts()` | `GET /contracts` |
 | `getInterface(id)` | `GET /contracts/:id/interface` |
+| `refreshContract(id)` | `POST /contracts/:id/refresh` |
 | `generateSdk(id, { lang, version })` | `GET /contracts/:id/sdk` |
 | `getState(id, { limit })` | `GET /contracts/:id/state` |
 | `getData(id, { label, limit })` | `GET /contracts/:id/data` |
@@ -144,6 +202,12 @@ const data = await lq.graphql<{ transfers: { edges: { node: unknown }[] } }>(`
 | `listSwaps(id, { limit, after, sender, sellToken, buyToken })` | `GET /contracts/:id/swaps` |
 | `listNftEvents(id, { limit, after, kind, from, to, tokenId })` | `GET /contracts/:id/nfts` |
 | `listLiquidityEvents(id, { limit, after, kind, provider })` | `GET /contracts/:id/liquidity` |
+| `createWebhook({ url, subscriptions })` | `POST /webhooks` |
+| `listWebhooks()` | `GET /webhooks` |
+| `getWebhook(id)` | `GET /webhooks/:id` |
+| `updateWebhook(id, { url, subscriptions, active })` | `PATCH /webhooks/:id` |
+| `deleteWebhook(id)` | `DELETE /webhooks/:id` |
+| `testWebhook(id)` | `POST /webhooks/:id/test` |
 | `listDeliveries(webhookId, { limit, after, includeSummary })` | `GET /webhooks/:id/deliveries` |
 | `redriveWebhook(id, { since })` | `POST /webhooks/:id/redrive` |
 | `reenableWebhook(id)` | `POST /webhooks/:id/reenable` |
@@ -170,8 +234,11 @@ Errors for non-2xx responses are thrown as `LumenqraphError` (`.status`, `.body`
 
 SDK response types are generated from the canonical OpenAPI schema at
 `openapi.yaml` (repo root) via `openapi-typescript`. The generated file lives
-at `generated/api.d.ts` and is committed. CI fails if it drifts from the
-schema. See [CODEGEN.md](CODEGEN.md) for the full workflow.
+at `generated/api.d.ts` and is committed. The exported types (`Contract`,
+`EventRecord`, `WebhookDelivery`, …) are re-exports of
+`components["schemas"][…]` rather than hand-written copies (#854), so a
+regenerated spec change is a compile error wherever the changed field is used.
+`src/types.test.ts` asserts that. See [CODEGEN.md](CODEGEN.md) for the full workflow.
 
 ```bash
 # Regenerate after editing openapi.yaml:
@@ -187,10 +254,11 @@ npm run codegen:check
 ```bash
 cd sdk/typescript
 npm install
-npm run build        # emits dist/ (ESM + .d.ts)
-npm test             # runs vitest (26 tests)
+npm run build        # emits dist/ (ESM + .d.ts) and dist/cjs/ (CommonJS + .d.ts)
+npm test             # runs vitest
 npm run typecheck    # tsc --noEmit
 npm run codegen:check # verify generated types are up to date
+npm run smoke:pack   # pack the tarball, then import it from ESM and require() it from CJS
 ```
 
 ## License

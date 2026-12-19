@@ -13,9 +13,23 @@ openapi.yaml  ──codegen──▶  generated/api.d.ts  ──imported by─�
 (source of truth)            (committed, generated)               (ergonomic client)
 ```
 
-The generated types in `generated/api.d.ts` are **committed**. The client
-wraps them with ergonomic named interfaces (`Contract`, `EventRecord`, etc.)
-that re-export the relevant generated shapes.
+The generated types in `generated/api.d.ts` are **committed**. `src/index.ts`
+re-exports them under their schema names
+(`export type Contract = components["schemas"]["Contract"]`) instead of
+keeping hand-written copies (#854). Hand-written types remain only for:
+
+- client-side options (`ClientOptions`, `PageOptions`, `CreateWebhookOptions`, …);
+- responses the spec has no schema for yet (materialized swap/NFT/liquidity
+  rows, stats, the small webhook-management bodies, `WebhookTestResult`);
+- `Schema & { … }` extensions for fields the server already returns but
+  `openapi.yaml` does not list (`ledger_key_hash`, the multi-value webhook
+  filters).
+
+`src/types.test.ts` asserts that every re-export is identical to its schema
+and every extension is still assignable to it, so regenerating after a spec
+change fails `npm run typecheck` wherever the SDK's types no longer match.
+When the spec gains a field that an extension adds by hand, delete it from
+the extension.
 
 ## Commands
 
@@ -46,20 +60,6 @@ regenerated types.
 
 1. Update `openapi.yaml` at the repo root.
 2. Run `npm run codegen` in `sdk/typescript/`.
-3. Update the ergonomic aliases in `src/index.ts` if the change affects an
-   exported interface.
+3. Run `npm run typecheck`. Re-exported types pick up the change
+   automatically; fix any compile errors it reveals in the client.
 4. Commit both `openapi.yaml` and `generated/api.d.ts`.
-
-## Future: live schema generation (#44)
-
-Once `#44` (OpenAPI generation from the Axum router) lands, the schema source
-of truth will move to the running API (`GET /openapi.json`). The codegen step
-will then target that URL:
-
-```bash
-# After #44 lands:
-npm run codegen  # reads http://localhost:8080/openapi.json
-```
-
-The CI drift check and the two-layer (generated + ergonomic) architecture will
-remain unchanged.

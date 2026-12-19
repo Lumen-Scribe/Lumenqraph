@@ -31,6 +31,7 @@ from ._http import (
     page_query,
     parse_sse,
     resolve_retry,
+    sdk_user_agent,
 )
 
 __all__ = [
@@ -307,6 +308,7 @@ class ClientOptions(TypedDict, total=False):
     base_url: str
     api_key: str | None
     retry: RetryOptions | None
+    user_agent: str | None
 
 
 @dataclass
@@ -428,6 +430,7 @@ class LumenqraphClient:
         base_url: str,
         api_key: str | None = None,
         retry: RetryOptions | None = None,
+        user_agent: str | None = None,
     ) -> None:
         """Initialize the Lumenqraph client.
 
@@ -435,9 +438,12 @@ class LumenqraphClient:
             base_url: Base URL of the Lumenqraph API (e.g. http://localhost:8080)
             api_key: Optional API key, sent as ``x-api-key``
             retry: Optional retry / timeout policy
+            user_agent: Optional application name appended to the SDK's
+                ``User-Agent``, e.g. ``"my-indexer/1.4.0"``
         """
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self.user_agent = sdk_user_agent(user_agent)
         self.retry = resolve_retry(retry)
         self._transport = Transport(self.retry)
 
@@ -454,7 +460,8 @@ class LumenqraphClient:
         url = build_url(self.base_url, path, query)
         accept = "text/plain, */*" if raw else "application/json"
         return self._transport.send(
-            method, url, encode_json(body), build_headers(self.api_key, accept), raw=raw
+            method, url, encode_json(body), build_headers(self.api_key, accept, self.user_agent),
+            raw=raw,
         )
 
     def _get(self, path: str, query: Mapping[str, Any] | None = None) -> Any:
@@ -681,7 +688,7 @@ class LumenqraphClient:
         url = build_url(self.base_url, f"/contracts/{enc(contract_id)}/events/stream", query)
         attempt = 0
         while True:
-            headers = build_headers(self.api_key, "text/event-stream")
+            headers = build_headers(self.api_key, "text/event-stream", self.user_agent)
             if last_event_id:
                 headers["Last-Event-ID"] = last_event_id
             try:
@@ -858,6 +865,23 @@ class LumenqraphClient:
     def list_webhooks(self) -> list[JsonDict]:
         """List all webhook subscriptions."""
         result: list[JsonDict] = self._get("/webhooks")
+        return result
+
+    def get_webhook(self, webhook_id: str) -> JsonDict:
+        """Fetch one webhook subscription by id (the secret is never returned)."""
+        result: JsonDict = self._get(f"/webhooks/{enc(webhook_id)}")
+        return result
+
+    def test_webhook(self, webhook_id: str) -> JsonDict:
+        """Send a signed ``ping`` to the subscription's URL now and report the answer.
+
+        Returns ``{"delivery_id", "delivered", "status_code"}`` when the
+        endpoint answered, or ``{"delivery_id", "delivered": False, "error"}``
+        (``"timeout"``, ``"connect_failed"`` or ``"request_failed"``) when it
+        did not. The ping is signed like a real delivery, so it exercises the
+        receiver's :func:`~lumenqraph.verify_webhook_signature` check.
+        """
+        result: JsonDict = self._post(f"/webhooks/{enc(webhook_id)}/test")
         return result
 
     def update_webhook(

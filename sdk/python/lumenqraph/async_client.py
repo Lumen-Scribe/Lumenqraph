@@ -45,6 +45,7 @@ from ._http import (
     graphql_data,
     page_query,
     resolve_retry,
+    sdk_user_agent,
 )
 from .client import JsonDict, SdkLang, WebhookKind, _call_body
 
@@ -70,16 +71,20 @@ class AsyncLumenqraphClient:
         base_url: str,
         api_key: str | None = None,
         retry: RetryOptions | None = None,
+        user_agent: str | None = None,
     ) -> None:
         """Initialise the async Lumenqraph client.
 
         Args:
-            base_url:  Base URL of the Lumenqraph API (e.g. ``http://localhost:8080``).
-            api_key:   Optional API key, sent as ``x-api-key``.
-            retry:     Optional retry / timeout policy.
+            base_url:   Base URL of the Lumenqraph API (e.g. ``http://localhost:8080``).
+            api_key:    Optional API key, sent as ``x-api-key``.
+            retry:      Optional retry / timeout policy.
+            user_agent: Optional application name appended to the SDK's
+                        ``User-Agent``, e.g. ``"my-indexer/1.4.0"``.
         """
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self.user_agent = sdk_user_agent(user_agent)
         self._retry = resolve_retry(retry)
         self._transport = Transport(self._retry)
 
@@ -107,7 +112,9 @@ class AsyncLumenqraphClient:
         accept = "text/plain, */*" if raw else "application/json"
         # Headers (and the Idempotency-Key, if any) are fixed once, so every
         # retry of this logical request reuses the same key.
-        headers = transport.prepare_headers(method, url, build_headers(self.api_key, accept))
+        headers = transport.prepare_headers(
+            method, url, build_headers(self.api_key, accept, self.user_agent)
+        )
         payload = encode_json(body)
         should_retry = transport.should_retry(method, url)
         loop = asyncio.get_running_loop()
@@ -479,6 +486,19 @@ class AsyncLumenqraphClient:
     async def list_webhooks(self) -> list[JsonDict]:
         """List all webhook subscriptions."""
         result: list[JsonDict] = await self._get("/webhooks")
+        return result
+
+    async def get_webhook(self, webhook_id: str) -> JsonDict:
+        """Fetch one webhook subscription by id (the secret is never returned)."""
+        result: JsonDict = await self._get(f"/webhooks/{enc(webhook_id)}")
+        return result
+
+    async def test_webhook(self, webhook_id: str) -> JsonDict:
+        """Send a signed ``ping`` to the subscription's URL now and report the answer.
+
+        See :meth:`LumenqraphClient.test_webhook` for the response shape.
+        """
+        result: JsonDict = await self._post(f"/webhooks/{enc(webhook_id)}/test")
         return result
 
     async def update_webhook(

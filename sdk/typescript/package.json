@@ -9,14 +9,22 @@
     "directory": "sdk/typescript"
   },
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/cjs/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      },
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -27,7 +35,10 @@
     "node": ">=18"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "prebuild": "node scripts/check-version.mjs",
+    "build": "npm run build:esm && npm run build:cjs",
+    "build:esm": "tsc -p tsconfig.json",
+    "build:cjs": "tsc -p tsconfig.cjs.json && node scripts/write-cjs-package-json.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src --max-warnings=0",
     "test": "vitest run",
@@ -35,6 +46,8 @@
     "docs": "typedoc src/index.ts --out docs --readme README.md",
     "codegen": "openapi-typescript ../../openapi.yaml -o generated/api.d.ts",
     "codegen:check": "node scripts/check-codegen.mjs",
+    "version:check": "node scripts/check-version.mjs",
+    "smoke:pack": "node scripts/smoke-pack.mjs",
     "prepublishOnly": "npm run build"
   },
   "keywords": [

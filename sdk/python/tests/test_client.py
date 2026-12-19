@@ -237,6 +237,36 @@ class TestWebhooks(unittest.TestCase):
         self.assertEqual(rec.query(), {"limit": "50", "include_summary": "true"})
 
 
+class TestSingleWebhook(unittest.TestCase):
+    """``get_webhook`` / ``test_webhook`` (#855)."""
+
+    def test_get_webhook(self):
+        sub = {"id": "w1", "url": "https://hook", "kind": "event", "active": True,
+               "created_at": "2026-01-01T00:00:00Z"}
+        rec = Recorder(ok(sub))
+        with patch(URLOPEN, rec):
+            got = client().get_webhook("w/1")
+        self.assertEqual(got, sub)
+        self.assertEqual(rec.method(), "GET")
+        self.assertEqual(urlsplit(rec.url()).path, "/webhooks/w%2F1")
+
+    def test_test_webhook(self):
+        result = {"delivery_id": "d1", "delivered": True, "status_code": 200}
+        rec = Recorder(ok(result))
+        with patch(URLOPEN, rec):
+            got = client().test_webhook("w1")
+        self.assertEqual(got, result)
+        self.assertEqual((rec.method(), rec.path()), ("POST", "/webhooks/w1/test"))
+        self.assertIsNone(rec.body())
+
+    def test_test_webhook_unknown_id_raises(self):
+        rec = Recorder(http_error(404, {"error": "webhook subscription not found"}))
+        with patch(URLOPEN, rec):
+            with self.assertRaises(LumenqraphError) as ctx:
+                client().test_webhook("missing")
+        self.assertEqual(ctx.exception.status, 404)
+
+
 class TestAuthHeaders(unittest.TestCase):
     def test_api_key_sent_when_configured(self):
         rec = Recorder(ok({}), ok({}))

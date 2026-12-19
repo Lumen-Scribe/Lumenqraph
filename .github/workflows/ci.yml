@@ -599,6 +599,93 @@ jobs:
           done
           exit $status
 
+  # Issue #855: every operation in openapi.yaml must have a method in the
+  # TypeScript SDK and both Python clients (or a documented exclusion).
+  sdk-parity:
+    name: SDK Parity (openapi.yaml operationIds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Compare SDK methods with operationIds
+        run: python3 scripts/check_sdk_parity.py
+
+  # Issues #853/#854/#856: type-check, test and build the TypeScript SDK (ESM +
+  # CommonJS), then pack the tarball exactly as npm publish would.
+  typescript-sdk:
+    name: TypeScript SDK (typecheck, test, build, pack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.event_name != 'schedule'
+    defaults:
+      run:
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Check SDK_VERSION matches package.json
+        run: npm run version:check
+      - name: Type-check
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build (ESM + CommonJS)
+        run: npm run build
+      - name: Pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdk-pack"
+          npm pack --pack-destination "$RUNNER_TEMP/sdk-pack"
+      - name: Upload packed tarball
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: typescript-sdk-tarball
+          path: ${{ runner.temp }}/sdk-pack/*.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  # Issue #853: install the packed tarball into clean ESM and CommonJS projects
+  # on every supported Node version and load it with import and require().
+  typescript-sdk-consumers:
+    name: TypeScript SDK consumers (Node ${{ matrix.node-version }})
+    needs: typescript-sdk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["18", "20", "22"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Download packed tarball
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: typescript-sdk-tarball
+          path: ${{ runner.temp }}/sdk-pack
+      - name: Import (ESM) and require (CommonJS) the tarball
+        run: |
+          shopt -s nullglob
+          tarballs=("$RUNNER_TEMP"/sdk-pack/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one packed tarball, found ${#tarballs[@]}"
+            exit 1
+          fi
+          node sdk/typescript/scripts/smoke-pack.mjs "${tarballs[0]}"
+
   # Issue #538: the explorer has lint, build and Playwright smoke tests that
   # were never run in CI. Run them here so regressions (including XSS-relevant
   # rendering changes) fail before merge.

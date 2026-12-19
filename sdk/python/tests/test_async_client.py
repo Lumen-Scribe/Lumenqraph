@@ -143,6 +143,29 @@ class TestAsyncWebhookLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[2][3], {"grace_seconds": 60})
 
 
+class TestAsyncSingleWebhook(unittest.IsolatedAsyncioTestCase):
+    """``get_webhook`` / ``test_webhook`` (#855)."""
+
+    async def test_get_and_test_webhook(self):
+        calls = []
+
+        async def mock_request(method, path, query=None, body=None):
+            calls.append((method, path, query, body))
+            if path.endswith("/test"):
+                return {"delivery_id": "d1", "delivered": False, "error": "timeout"}
+            return {"id": "wh-1", "active": True}
+
+        client = AsyncLumenqraphClient(base_url="http://test")
+        with patch.object(client, "_request", side_effect=mock_request):
+            self.assertEqual(await client.get_webhook("wh-1"), {"id": "wh-1", "active": True})
+            ping = await client.test_webhook("wh-1")
+
+        self.assertFalse(ping["delivered"])
+        self.assertEqual(ping["error"], "timeout")
+        self.assertEqual(calls[0][:2], ("GET", "/webhooks/wh-1"))
+        self.assertEqual(calls[1][:2], ("POST", "/webhooks/wh-1/test"))
+
+
 class TestAsyncClientErrors(unittest.IsolatedAsyncioTestCase):
     """Verify error propagation from the underlying sync request."""
 

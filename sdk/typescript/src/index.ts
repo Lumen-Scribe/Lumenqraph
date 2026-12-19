@@ -1,4 +1,7 @@
 import type { components } from "../generated/api.js";
+import { SDK_VERSION } from "./version.js";
+
+export { SDK_VERSION };
 
 /**
  * Lumenqraph TypeScript SDK — a typed client over the Lumenqraph REST + GraphQL
@@ -18,118 +21,76 @@ import type { components } from "../generated/api.js";
 
 // ---- Types ----
 //
-// These types mirror the Lumenqraph REST + GraphQL API responses. They are kept
-// in sync with the server by the `typecheck` CI step (which catches obvious
-// structural drift) and, once #44 (OpenAPI) lands, will be fully generated from
-// `/openapi.json` via openapi-typescript. See sdk/typescript/CODEGEN.md for the
-// planned workflow.
+// Response types come from `generated/api.d.ts`, which `npm run codegen`
+// produces from the repository's `openapi.yaml` (see CODEGEN.md). They are
+// re-exported here under their schema names, so a change to the spec that is
+// regenerated shows up as a compile error wherever the SDK (or a caller) uses
+// the changed field.
+//
+// The only response types still written by hand are ones the spec has no
+// schema for (materialized rows, stats, the small webhook-management bodies),
+// plus `& { ... }` extensions for fields the server returns but the spec does
+// not describe yet. Every hand extension is asserted to stay assignable to its
+// generated base in `src/types.test.ts`.
+
+type Schemas = components["schemas"];
 
 export type Json = unknown;
 
-export interface Contract {
-  contract_id: string;
-  event_count: number;
-  first_seen_ledger: number | null;
-  last_seen_ledger: number | null;
-}
+export type Contract = Schemas["Contract"];
 
-export interface EventRecord {
-  event_id: string;
-  contract_id: string;
-  ledger: number;
-  ledger_closed_at: string;
-  event_type: string;
-  topics: string[];
-  decoded_topics: Json;
-  event_name: string | null;
-  value: string;
-  decoded_value: Json;
-  /** Named, typed record from the contract's on-chain spec; null when none. */
-  enriched: Json | null;
-  tx_hash: string;
-  in_successful_call: boolean;
-  paging_token: string;
-  created_at: string;
-}
+export type EventRecord = Schemas["EventRecord"];
 
-export interface Transfer {
-  event_id: string;
-  contract_id: string;
-  from_addr: string | null;
-  to_addr: string | null;
-  amount: string;
-  ledger: number;
-  ledger_closed_at: string;
-}
+export type Transfer = Schemas["Transfer"];
 
-export interface StateVersion {
-  ledger: number;
-  storage: Json;
-  captured_at: string;
-}
+export type StateVersion = Schemas["StateVersion"];
 
-export interface ContractState {
-  contract_id: string;
-  count: number;
-  versions: StateVersion[];
-}
+export type ContractState = Schemas["ContractState"];
 
-export interface DataKey {
+/**
+ * A per-key contract-data entry. Extends the generated `DataKey` schema with
+ * `ledger_key_hash`, which the server returns but `openapi.yaml` does not list
+ * yet.
+ */
+export type DataKey = Schemas["DataKey"] & {
   /**
    * hex(sha256(XDR LedgerKey)) — the standard Stellar ledger-key hash, which
    * includes the entry's durability. Use {@link ledgerKeyHash} to compute it
    * client-side from a contract id, key ScVal and durability.
    */
   ledger_key_hash: string;
-  /**
-   * @deprecated Use `ledger_key_hash`. Retained as an alias for one release.
-   */
-  key_hash: string;
-  key: Json;
-  durability: string;
-  ledger: number;
-  value: Json;
-  label: string | null;
-  captured_at: string;
-}
+};
 
-export interface ContractData {
-  contract_id: string;
-  count: number;
+export type ContractData = Omit<Schemas["ContractData"], "keys"> & {
   keys: DataKey[];
-}
+};
 
-export interface DataKeyHistory {
-  contract_id: string;
+export type DataKeyVersionEntry = Schemas["DataKeyVersionEntry"];
+
+/**
+ * The version history of one per-key entry. Extends the generated schema with
+ * `ledger_key_hash` (see {@link DataKey}).
+ */
+export type DataKeyHistory = Schemas["DataKeyHistory"] & {
   /** hex(sha256(XDR LedgerKey)); see {@link ledgerKeyHash}. */
   ledger_key_hash: string;
-  /**
-   * @deprecated Use `ledger_key_hash`. Retained as an alias for one release.
-   */
-  key_hash: string;
-  key: Json;
-  durability: string;
-  label: string | null;
-  count: number;
-  versions: { ledger: number; value: Json; captured_at: string }[];
-}
-
-export interface ContractsResponse {
-  data: Contract[];
-  has_more: boolean;
-  /** Pass as `after` on the next call to fetch the next page. `null` when no more pages. */
-  next_cursor: string | null;
-}
+};
 
 /**
  * Uniform keyset-paginated envelope returned by every REST list endpoint.
  * Pass `next_cursor` as `after` to fetch the next page.
  */
-export type ListPage<T> = components["schemas"]["PageMeta"] & { data: T[] };
+export type ListPage<T> = Schemas["PageMeta"] & { data: T[] };
 
-export type EventsResponse = ListPage<EventRecord>;
+export type ContractsResponse = ListPage<Contract>;
 
-/** Materialized AMM swap row (`/contracts/:id/swaps`). */
+export type EventsResponse = Schemas["EventsPage"];
+
+/**
+ * Materialized AMM swap row (`/contracts/:id/swaps`). The spec describes these
+ * rows only as `MaterializedPage` (untyped objects), so the row shape is
+ * defined here.
+ */
 export interface Swap {
   event_id: string;
   contract_id: string;
@@ -143,7 +104,7 @@ export interface Swap {
   ledger_closed_at: string;
 }
 
-/** Materialized NFT event row (`/contracts/:id/nfts`). */
+/** Materialized NFT event row (`/contracts/:id/nfts`); see {@link Swap}. */
 export interface NftEvent {
   event_id: string;
   contract_id: string;
@@ -155,7 +116,7 @@ export interface NftEvent {
   ledger_closed_at: string;
 }
 
-/** Materialized liquidity event row (`/contracts/:id/liquidity`). */
+/** Materialized liquidity event row (`/contracts/:id/liquidity`); see {@link Swap}. */
 export interface LiquidityEvent {
   event_id: string;
   contract_id: string;
@@ -192,16 +153,7 @@ export interface GetStatsOptions extends RequestOptions {
   toLedger?: number;
 }
 
-export interface CallResult {
-  contract_id: string;
-  function: string;
-  result: Json;
-  simulated_at_ledger: number;
-  /** Present for `simulate`: the events the call would emit. */
-  events?: Json[];
-  /** Present for `simulate`: the minimum resource fee, in stroops. */
-  min_resource_fee?: string;
-}
+export type CallResult = Schemas["CallResult"];
 
 export interface CallOptions {
   function: string;
@@ -211,36 +163,47 @@ export interface CallOptions {
   sourceAccount?: string;
 }
 
-export interface Webhook {
-  id: string;
-  url: string;
-  subscriptions: string[];
-  active: boolean;
-  secret: string;
-  created_at: string;
-  updated_at: string;
+export type WebhookKind = Schemas["WebhookKind"];
+
+/**
+ * A webhook subscription as returned by list, get and update (no secret).
+ * Extends the generated schema with the multi-value filters and auto-disable
+ * fields the server returns but `openapi.yaml` does not list yet.
+ */
+export type WebhookSubscription = Schemas["WebhookSubscription"] & {
+  contract_ids?: string[] | null;
+  event_names?: string[] | null;
+  filter?: Json | null;
+  auto_disabled_at?: string | null;
+  auto_disabled_reason?: string | null;
+};
+
+/** The create response: the subscription plus its one-time signing `secret`. */
+export type WebhookCreated = WebhookSubscription & Pick<Schemas["WebhookCreated"], "secret">;
+
+/** @deprecated Use {@link WebhookSubscription} (or {@link WebhookCreated} for `createWebhook`). */
+export type Webhook = WebhookSubscription;
+
+/**
+ * Result of `POST /webhooks/:id/test`: the signed `ping` was sent directly to
+ * the subscription URL. `status_code` is present when the endpoint answered;
+ * `error` is a coarse failure class when it did not.
+ */
+export interface WebhookTestResult {
+  /** The ping's id, also sent as `X-Lumenqraph-Delivery-Id`. */
+  delivery_id: string;
+  /** Whether the endpoint answered with a 2xx status. */
+  delivered: boolean;
+  status_code?: number;
+  error?: "timeout" | "connect_failed" | "request_failed";
 }
 
-export interface WebhookDelivery {
-  id: number;
-  status: "pending" | "delivered" | "failed";
-  attempts: number;
-  last_error: string | null;
-  delivered_at: string | null;
-  created_at: string;
-}
+export type WebhookDelivery = Schemas["WebhookDelivery"];
 
 /** Per-status counts, present only when `includeSummary` is requested. */
-export interface DeliverySummary {
-  total: number;
-  delivered: number;
-  failed: number;
-  pending: number;
-}
+export type DeliverySummary = Schemas["DeliverySummary"];
 
-export interface DeliveriesPage extends ListPage<WebhookDelivery> {
-  summary?: DeliverySummary;
-}
+export type DeliveriesPage = Schemas["DeliveriesPage"];
 
 /** Common keyset pagination options. `offset` is deprecated server-side. */
 export interface PageOptions {
@@ -337,6 +300,25 @@ export interface ClientOptions {
    * Pass `{ maxRetries: 0 }` to disable retries entirely.
    */
   retry?: RetryOptions;
+  /**
+   * Optional application identifier appended to the SDK's `User-Agent`, e.g.
+   * `"my-indexer/1.4.0"` gives `lumenqraph-sdk-js/0.1.0 my-indexer/1.4.0`.
+   * Lets operators tell your traffic apart from other SDK users.
+   */
+  userAgent?: string;
+}
+
+/**
+ * Build the `User-Agent` value the SDK sends on every request:
+ * `lumenqraph-sdk-js/<version>`, followed by the caller's `appInfo` if given.
+ *
+ * Browsers may drop `User-Agent` from `fetch` requests; Node, Deno, Bun and
+ * edge runtimes send it.
+ */
+export function sdkUserAgent(appInfo?: string): string {
+  const base = `lumenqraph-sdk-js/${SDK_VERSION}`;
+  const extra = appInfo?.trim();
+  return extra ? `${base} ${extra}` : base;
 }
 
 export interface RequestOptions {
@@ -405,10 +387,12 @@ export class LumenqraphClient {
   private readonly apiKey?: string;
   private readonly doFetch: typeof fetch;
   private readonly retry: Required<RetryOptions>;
+  private readonly userAgent: string;
 
   constructor(opts: ClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.apiKey = opts.apiKey;
+    this.userAgent = sdkUserAgent(opts.userAgent);
     const f = opts.fetch ?? globalThis.fetch;
     if (!f) {
       throw new Error(
@@ -431,6 +415,16 @@ export class LumenqraphClient {
     return this.get("/health", {}, opts.signal);
   }
 
+  /** Liveness probe: the process is up. */
+  livez(opts: RequestOptions = {}): Promise<Json> {
+    return this.get("/livez", {}, opts.signal);
+  }
+
+  /** Readiness probe: the API can reach Postgres. */
+  readyz(opts: RequestOptions = {}): Promise<Json> {
+    return this.get("/readyz", {}, opts.signal);
+  }
+
   /**
    * Contracts the indexer has seen, with per-contract event counts.
    * Supports cursor-based pagination: pass the `next_cursor` from a previous
@@ -445,6 +439,11 @@ export class LumenqraphClient {
   /** A contract's decoded on-chain interface (functions, events, types). */
   getInterface(contractId: string, opts: RequestOptions = {}): Promise<Json> {
     return this.get(`/contracts/${enc(contractId)}/interface`, {}, opts.signal);
+  }
+
+  /** Re-read a contract's on-chain interface now instead of waiting for the indexer. */
+  refreshContract(contractId: string, opts: RequestOptions = {}): Promise<Json> {
+    return this.post(`/contracts/${enc(contractId)}/refresh`, undefined, opts.signal);
   }
 
   /** The version history of a contract's interface with semantic diffs. */
@@ -594,6 +593,7 @@ export class LumenqraphClient {
     while (!opts.signal?.aborted) {
       try {
         const headers = new Headers({ accept: "text/event-stream" });
+        headers.set("user-agent", this.userAgent);
         if (this.apiKey) headers.set("x-api-key", this.apiKey);
         if (lastEventId) headers.set("last-event-id", lastEventId);
 
@@ -751,7 +751,7 @@ export class LumenqraphClient {
   // ---- Webhooks ----
 
   /** Create a new webhook subscription. Returns the webhook with its secret. */
-  createWebhook(opts: CreateWebhookOptions & RequestOptions): Promise<Webhook> {
+  createWebhook(opts: CreateWebhookOptions & RequestOptions): Promise<WebhookCreated> {
     return this.post("/webhooks", {
       url: opts.url,
       subscriptions: opts.subscriptions ?? [],
@@ -759,8 +759,23 @@ export class LumenqraphClient {
   }
 
   /** List all webhooks for this instance. */
-  listWebhooks(opts: RequestOptions = {}): Promise<Webhook[]> {
+  listWebhooks(opts: RequestOptions = {}): Promise<WebhookSubscription[]> {
     return this.get("/webhooks", {}, opts.signal);
+  }
+
+  /** Fetch one webhook subscription by ID (the secret is never returned). */
+  getWebhook(id: string, opts: RequestOptions = {}): Promise<WebhookSubscription> {
+    return this.get(`/webhooks/${enc(id)}`, {}, opts.signal);
+  }
+
+  /**
+   * Send a signed `ping` to the subscription's URL now and report what the
+   * endpoint answered. The ping is signed like a real delivery
+   * (`X-Lumenqraph-Signature`), so it exercises your receiver's
+   * {@link verifyWebhook} check end to end.
+   */
+  testWebhook(id: string, opts: RequestOptions = {}): Promise<WebhookTestResult> {
+    return this.post(`/webhooks/${enc(id)}/test`, undefined, opts.signal);
   }
 
   /** Delete a webhook by ID. */
@@ -769,8 +784,9 @@ export class LumenqraphClient {
   }
 
   /** Update a webhook's URL, subscriptions, or active status. */
-  updateWebhook(id: string, opts: UpdateWebhookOptions & RequestOptions): Promise<Webhook> {
-    return this.post(`/webhooks/${enc(id)}`, {
+  updateWebhook(id: string, opts: UpdateWebhookOptions & RequestOptions): Promise<WebhookSubscription> {
+    // The server routes updates as PATCH /webhooks/:id (there is no POST route).
+    return this.patch(`/webhooks/${enc(id)}`, {
       url: opts.url,
       subscriptions: opts.subscriptions,
       active: opts.active,
@@ -1089,6 +1105,14 @@ export class LumenqraphClient {
     }, signal);
   }
 
+  private patch<T = Json>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(this.baseUrl + path, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }, signal);
+  }
+
   private async delete<T = Json>(path: string, signal?: AbortSignal): Promise<T> {
     return this.request<T>(this.baseUrl + path, {
       method: "DELETE",
@@ -1148,6 +1172,7 @@ export class LumenqraphClient {
       let text: string;
       try {
         const headers = new Headers(init.headers);
+        headers.set("user-agent", this.userAgent);
         if (this.apiKey) headers.set("x-api-key", this.apiKey);
         res = await this.doFetch(url, {
           ...init,

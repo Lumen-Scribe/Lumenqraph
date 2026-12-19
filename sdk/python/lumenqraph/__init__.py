@@ -28,6 +28,8 @@ Async example::
 """
 
 from . import models
+from ._http import sdk_user_agent
+from ._version import __version__
 from .async_client import AsyncLumenqraphClient
 from .client import (
     ClientOptions,
@@ -45,6 +47,6 @@ __all__ = [
     "RetryOptions",
     "models",
     "verify_webhook_signature",
+    "sdk_user_agent",
+    "__version__",
 ]
-
-__version__ = "0.1.0"

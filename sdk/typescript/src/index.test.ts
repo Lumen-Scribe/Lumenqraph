@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { LumenqraphClient, LumenqraphError } from "./index.js";
+import { LumenqraphClient, LumenqraphError, SDK_VERSION, sdkUserAgent } from "./index.js";
 
 type Assert<T extends true> = T;
 type TransferContractIdIsRequired = Assert<
@@ -231,6 +231,143 @@ describe("URL construction", () => {
     expect(new URL(f.mock.calls[1]?.[0] as string).pathname).toBe("/webhooks/wh-1/reenable");
     const rotateInit = f.mock.calls[2]?.[1] as RequestInit;
     expect(JSON.parse(rotateInit.body as string)).toEqual({ grace_seconds: 60 });
+  });
+});
+
+describe("single-webhook endpoints (#855)", () => {
+  it("getWebhook GETs /webhooks/:id and returns the subscription", async () => {
+    const sub = {
+      id: "wh-1",
+      url: "https://example.com/hook",
+      kind: "event",
+      active: true,
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const f = mockFetch([{ status: 200, body: sub }]);
+    const got = await client(f).getWebhook("wh/1");
+    expect(got).toEqual(sub);
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe("/webhooks/wh%2F1");
+    expect(init.method).toBe("GET");
+  });
+
+  it("testWebhook POSTs /webhooks/:id/test and returns the ping result", async () => {
+    const result = { delivery_id: "d-1", delivered: true, status_code: 204 };
+    const f = mockFetch([{ status: 200, body: result }]);
+    const got = await client(f).testWebhook("wh-1");
+    expect(got).toEqual(result);
+    expect(got.delivered).toBe(true);
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe("/webhooks/wh-1/test");
+    expect(init.method).toBe("POST");
+  });
+
+  it("testWebhook surfaces a 404 for an unknown subscription", async () => {
+    const f = mockFetch([{ status: 404, body: { error: "webhook subscription not found" } }]);
+    await expect(client(f).testWebhook("missing")).rejects.toMatchObject({
+      status: 404,
+      message: "webhook subscription not found",
+    });
+  });
+
+  it("updateWebhook PATCHes /webhooks/:id (the only update route)", async () => {
+    const f = mockFetch([{ status: 200, body: { id: "wh-1", active: false } }]);
+    await client(f).updateWebhook("wh-1", { active: false });
+    const [url, init] = f.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe("/webhooks/wh-1");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual({ active: false });
+  });
+
+  it("livez, readyz and refreshContract hit their endpoints", async () => {
+    const f = mockFetch([
+      { status: 200, body: "ok" },
+      { status: 200, body: "ok" },
+      { status: 200, body: { refreshed: true } },
+    ]);
+    const lq = client(f);
+    await lq.livez();
+    await lq.readyz();
+    await lq.refreshContract("C1");
+    const calls = f.mock.calls as [string, RequestInit][];
+    expect(calls.map(([u, i]) => [i.method, new URL(u).pathname])).toEqual([
+      ["GET", "/livez"],
+      ["GET", "/readyz"],
+      ["POST", "/contracts/C1/refresh"],
+    ]);
+  });
+});
+
+// ---- User-Agent (#856) ----
+
+describe("User-Agent", () => {
+  it("SDK_VERSION matches package.json", async () => {
+    // The SDK has no @types/node, so load node:fs through an untyped specifier.
+    const fsModule: string = "node:fs";
+    const fs = (await import(fsModule)) as {
+      readFileSync(path: URL, encoding: "utf8"): string;
+    };
+    const pkg = JSON.parse(
+      fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    expect(SDK_VERSION).toBe(pkg.version);
+  });
+
+  it("sends lumenqraph-sdk-js/<version> on every request", async () => {
+    const f = mockFetch([
+      { status: 200, body: { data: [], has_more: false, next_cursor: null } },
+      { status: 200, body: { contract_id: "C1", function: "f", result: null, simulated_at_ledger: 1 } },
+    ]);
+    const lq = client(f);
+    await lq.listContracts();
+    await lq.call("C1", { function: "f" });
+    for (const [, init] of f.mock.calls as [string, RequestInit][]) {
+      expect((init.headers as Headers).get("user-agent")).toBe(`lumenqraph-sdk-js/${SDK_VERSION}`);
+    }
+  });
+
+  it("appends the userAgent client option", async () => {
+    const f = mockFetch([{ status: 200, body: {} }]);
+    const lq = new LumenqraphClient({
+      baseUrl: "http://api.example.com",
+      fetch: f,
+      userAgent: "my-app/2.0",
+    });
+    await lq.health();
+    const headers = (f.mock.calls[0]?.[1] as RequestInit).headers as Headers;
+    expect(headers.get("user-agent")).toBe(`lumenqraph-sdk-js/${SDK_VERSION} my-app/2.0`);
+    expect(sdkUserAgent("  ")).toBe(`lumenqraph-sdk-js/${SDK_VERSION}`);
+  });
+
+  it("sends the User-Agent on streaming requests too", async () => {
+    const frame = new TextEncoder().encode('id: 1\ndata: {"event_id":"e1"}\n\n');
+    const f = vi.fn().mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: { get: () => null },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(frame);
+            controller.close();
+          },
+        }),
+        text: () => Promise.resolve(""),
+      }),
+    );
+    const lq = new LumenqraphClient({
+      baseUrl: "http://api.example.com",
+      fetch: f,
+      userAgent: "streamer/1",
+    });
+    for await (const ev of lq.streamEvents("C1")) {
+      expect(ev.event_id).toBe("e1");
+      break;
+    }
+    const headers = (f.mock.calls[0]?.[1] as RequestInit).headers as Headers;
+    expect(headers.get("user-agent")).toBe(`lumenqraph-sdk-js/${SDK_VERSION} streamer/1`);
+    expect(headers.get("accept")).toBe("text/event-stream");
   });
 });
 

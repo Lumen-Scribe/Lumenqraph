@@ -44,12 +44,12 @@ the snake_case form of the [TypeScript SDK](../typescript)'s; the async client
 | Resource | Endpoint | Python method | TypeScript |
 | --- | --- | --- | --- |
 | Health | `GET /health` | `health()` | `health` |
-| Liveness / readiness | `GET /livez`, `GET /readyz` | `livez()`, `readyz()` | — |
+| Liveness / readiness | `GET /livez`, `GET /readyz` | `livez()`, `readyz()` | `livez`, `readyz` |
 | Contracts | `GET /contracts` | `list_contracts(limit, after)`, `paginate_contracts()` | `listContracts` |
 | Interface | `GET /contracts/{id}/interface` | `get_interface(id, version)` | `getInterface`, `getInterfaceAtVersion` |
 | Interface history | `GET /contracts/{id}/interface/history` | `get_interface_history(id, limit, after)` | `getInterfaceHistory` |
 | Interface diff | `GET /contracts/{id}/interface/diff` | `get_interface_diff(id, from_version, to_version)` | `getInterfaceDiff` |
-| Refresh interface | `POST /contracts/{id}/refresh` | `refresh_contract(id)` | — |
+| Refresh interface | `POST /contracts/{id}/refresh` | `refresh_contract(id)` | `refreshContract` |
 | Generated SDK | `GET /contracts/{id}/sdk` | `generate_sdk(id, lang, version)` | `generateSdk` |
 | Stats | `GET /contracts/{id}/stats` | `get_stats(id, bucket, resolution, window, group_by, …)` | `getStats` |
 | Instance state | `GET /contracts/{id}/state` | `get_state(id, limit)` | `getState` |
@@ -68,8 +68,10 @@ the snake_case form of the [TypeScript SDK](../typescript)'s; the async client
 | Simulate | `POST /contracts/{id}/simulate` | `simulate(id, function, args, source_account)` | `simulate` |
 | Create webhook | `POST /webhooks` | `create_webhook(url, kind, contract_id(s), event_name(s), filter, since)` | `createWebhook` |
 | List webhooks | `GET /webhooks` | `list_webhooks()` | `listWebhooks` |
+| Get webhook | `GET /webhooks/{id}` | `get_webhook(id)` | `getWebhook` |
 | Update webhook | `PATCH /webhooks/{id}` | `update_webhook(id, active, …filters)` | `updateWebhook` |
 | Delete webhook | `DELETE /webhooks/{id}` | `delete_webhook(id)` | `deleteWebhook` |
+| Test webhook | `POST /webhooks/{id}/test` | `test_webhook(id)` | `testWebhook` |
 | Deliveries | `GET /webhooks/{id}/deliveries` | `list_deliveries(id, …, include_summary)`, `paginate_deliveries(id)` | `listDeliveries`, `paginateDeliveries` |
 | Redrive | `POST /webhooks/{id}/redrive` | `redrive_webhook(id, since)` | `redriveWebhook` |
 | Re-enable | `POST /webhooks/{id}/reenable` | `reenable_webhook(id)` | `reenableWebhook` |
@@ -79,6 +81,10 @@ the snake_case form of the [TypeScript SDK](../typescript)'s; the async client
 
 Transfers, swaps, NFTs and liquidity are per-contract resources, so
 `contract_id` is a required argument for each of them.
+
+`scripts/check_sdk_parity.py` (run in CI) compares this coverage with the
+`operationId`s in `openapi.yaml` and fails when an operation has no method in
+either SDK.
 
 ### Typed models
 
@@ -133,6 +139,18 @@ lq = LumenqraphClient(
 )
 ```
 
+### Client identification
+
+Every request, including `stream_events`, carries
+`User-Agent: lumenqraph-sdk-py/<version> (python/<version>)` so operators can
+see which SDK versions call the API. Append your application's name with
+`user_agent`:
+
+```python
+lq = LumenqraphClient(base_url="http://localhost:8080", user_agent="my-indexer/1.4.0")
+# User-Agent: lumenqraph-sdk-py/0.1.0 (python/3.12.4) my-indexer/1.4.0
+```
+
 ### Webhook Signature Verification
 
 Verify incoming timestamped webhook signatures for security. Signatures older
@@ -153,6 +171,23 @@ def handle_webhook(request):
     data = json.loads(body)
     return {"ok": True}, 200
 ```
+
+Once the receiver is deployed, ask the API to send it a signed `ping`, then
+read the subscription back to confirm its state:
+
+```python
+hook = lq.create_webhook("https://example.com/hook", contract_id=contract_id)
+# store hook["secret"]: it is only returned here
+
+ping = lq.test_webhook(hook["id"])
+if not ping["delivered"]:
+    print("receiver rejected the ping:", ping.get("status_code") or ping.get("error"))
+
+current = lq.get_webhook(hook["id"])  # active flag, filters, auto-disable state
+```
+
+The ping is signed like a real delivery, so a receiver that checks
+`verify_webhook_signature` and answers `2xx` reports `"delivered": True`.
 
 ## Type Hints
 

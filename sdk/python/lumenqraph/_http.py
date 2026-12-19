@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import email.utils
 import json
+import platform
 import random
 import time
 import uuid
@@ -18,6 +19,8 @@ import urllib.request
 from collections.abc import Iterator, Mapping
 from typing import Any, TypedDict
 from urllib.parse import quote, urlencode
+
+from ._version import __version__
 
 
 class RetryOptions(TypedDict, total=False):
@@ -111,8 +114,27 @@ def build_url(base_url: str, path: str, query: Mapping[str, Any] | None = None) 
     return url
 
 
-def build_headers(api_key: str | None, accept: str = "application/json") -> dict[str, str]:
-    headers = {"Content-Type": "application/json", "Accept": accept}
+def sdk_user_agent(app_info: str | None = None) -> str:
+    """Build the ``User-Agent`` the SDK sends on every request (#856).
+
+    ``lumenqraph-sdk-py/<version> (python/<version>)``, followed by the
+    caller's ``app_info`` (e.g. ``"my-indexer/1.4.0"``) when given.
+    """
+    agent = f"lumenqraph-sdk-py/{__version__} (python/{platform.python_version()})"
+    extra = (app_info or "").strip()
+    return f"{agent} {extra}" if extra else agent
+
+
+def build_headers(
+    api_key: str | None,
+    accept: str = "application/json",
+    user_agent: str | None = None,
+) -> dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": accept,
+        "User-Agent": user_agent or sdk_user_agent(),
+    }
     if api_key:
         headers["x-api-key"] = api_key
     return headers

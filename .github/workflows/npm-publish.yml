@@ -71,6 +71,11 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Issue #853: install the packed tarball into clean ESM and CommonJS
+      # projects and load it both ways before publishing it.
+      - name: Smoke-test the packed tarball (import + require)
+        run: npm run smoke:pack
+
       # ── Verify the package version matches the tag ────────────────────────────
       # sdk-ts-v1.2.3 → package.json "version" must be 1.2.3
       - name: Verify package version matches tag
