@@ -274,6 +274,8 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov --locked --workspace --no-report
+          # `--lib`: core's other ignored test (`live_simulate`) needs the network.
+          cargo llvm-cov --locked --no-report -p lumenqraph-core --lib -- --ignored --test-threads=1
           cargo llvm-cov --locked --no-report -p lumenqraph-indexer  -- --ignored --test-threads=1
           cargo llvm-cov --locked --no-report -p lumenqraph-webhooks -- --ignored --test-threads=1
           cargo llvm-cov --locked --no-report -p lumenqraph-api      -- --ignored --test-threads=1

@@ -106,19 +106,73 @@ async fn cap_and_prioritise_instances(
     .unwrap_or_default();
     let latest: std::collections::HashMap<String, i64> = latest_rows.into_iter().collect();
 
-    let mut ordered: Vec<(String, i64)> = contract_ids
-        .iter()
-        .map(|cid| (cid.clone(), latest.get(cid).copied().unwrap_or(i64::MIN)))
-        .collect();
-    ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    // Sort by contract ID first so equally stale contracts are picked in a
+    // stable, input-independent order (the prioritiser breaks ties by index).
+    let mut ids: Vec<&String> = contract_ids.iter().collect();
+    ids.sort();
+    let lasts: Vec<Option<i64>> = ids.iter().map(|cid| latest.get(*cid).copied()).collect();
+    let (order, deferred) = prioritise_by_staleness(&lasts, max_per_cycle);
+    let selected = order.into_iter().map(|idx| ids[idx].clone()).collect();
+    (selected, deferred)
+}
 
-    let deferred = ordered.len() - max_per_cycle;
-    let selected = ordered
+/// Pure selection logic behind the per-cycle snapshot cap (#746).
+///
+/// `lasts[i]` is item `i`'s last-snapshot ledger (`None` = never snapshotted).
+/// Returns the indices to snapshot this cycle, most stale first, and how many
+/// items are deferred. A cap of 0 means unlimited; when the input fits under
+/// the cap every item is selected in input order. Never-snapshotted items come
+/// first, then ascending ledger, with ties broken by input order.
+fn prioritise_by_staleness(lasts: &[Option<i64>], max_per_cycle: usize) -> (Vec<usize>, usize) {
+    if max_per_cycle == 0 || lasts.len() <= max_per_cycle {
+        return ((0..lasts.len()).collect(), 0);
+    }
+    let mut indexed: Vec<(usize, i64)> = lasts
+        .iter()
+        .enumerate()
+        .map(|(idx, last)| (idx, last.unwrap_or(i64::MIN)))
+        .collect();
+    indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let deferred = indexed.len() - max_per_cycle;
+    let selected = indexed
         .into_iter()
         .take(max_per_cycle)
-        .map(|(cid, _)| cid)
+        .map(|(idx, _)| idx)
         .collect();
     (selected, deferred)
+}
+
+/// What to write for one snapshotted entry, given the newest ledger already
+/// stored for it and what the RPC returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotAction {
+    /// The stored snapshot already reflects this ledger: write nothing.
+    Unchanged,
+    /// The entry changed (or was never stored): write a new row.
+    Write,
+    /// The entry vanished but has history: write a tombstone row.
+    Tombstone,
+    /// The entry vanished and was never stored: nothing stale to correct.
+    Absent,
+}
+
+/// Change detection shared by every snapshot path. `latest` is the newest
+/// stored ledger for the entry (`None` = never stored); `entry_ledger` is the
+/// entry's `lastModifiedLedgerSeq` from the RPC (`None` = no entry returned).
+fn snapshot_action(latest: Option<i64>, entry_ledger: Option<i64>) -> SnapshotAction {
+    match (entry_ledger, latest) {
+        (Some(modified), Some(stored)) if modified == stored => SnapshotAction::Unchanged,
+        (Some(_), _) => SnapshotAction::Write,
+        (None, Some(_)) => SnapshotAction::Tombstone,
+        (None, None) => SnapshotAction::Absent,
+    }
+}
+
+/// Whether a vanished entry is archived (restorable) rather than deleted.
+/// Only persistent entries can be archived, and only while their TTL
+/// (`liveUntilLedgerSeq`) is still ahead of the chain tip.
+fn is_archived(durability: ContractDataDurability, live_until: Option<i64>, tip: i64) -> bool {
+    durability == ContractDataDurability::Persistent && live_until.is_some_and(|l| l > tip)
 }
 
 async fn try_snapshot_instances_batch(
@@ -160,7 +214,11 @@ async fn try_snapshot_instances_batch(
         let Some(instance) = instance_opt else {
             continue;
         };
-        if latest.get(contract_id) == Some(&instance.last_modified_ledger) {
+        let action = snapshot_action(
+            latest.get(contract_id).copied(),
+            Some(instance.last_modified_ledger),
+        );
+        if action == SnapshotAction::Unchanged {
             continue;
         }
         changed_ids.push(contract_id.clone());
@@ -373,27 +431,23 @@ async fn cap_and_prioritise_keys<L>(
         .map(|(cid, kh, ledger)| ((cid, kh), ledger))
         .collect();
 
-    // Pair each item with its last-snapshot ledger (i64::MIN if never seen).
-    let mut indexed: Vec<(usize, i64)> = batch
+    // Pair each item with its last-snapshot ledger (None if never seen).
+    let lasts: Vec<Option<i64>> = batch
         .iter()
         .enumerate()
         .map(|(idx, (cid, _, _, _))| {
-            let last = hashes[idx]
+            hashes[idx]
                 .as_ref()
                 .and_then(|kh| latest.get(&(cid.clone(), kh.clone())).copied())
-                .unwrap_or(i64::MIN);
-            (idx, last)
         })
         .collect();
-    indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let (order, deferred) = prioritise_by_staleness(&lasts, max_per_cycle);
 
-    let deferred = indexed.len() - max_per_cycle;
     let mut slots: Vec<Option<(String, ScVal, ContractDataDurability, L)>> =
         batch.into_iter().map(Some).collect();
-    let selected: Vec<(String, ScVal, ContractDataDurability, L)> = indexed
+    let selected: Vec<(String, ScVal, ContractDataDurability, L)> = order
         .into_iter()
-        .take(max_per_cycle)
-        .filter_map(|(idx, _)| slots[idx].take())
+        .filter_map(|idx| slots[idx].take())
         .collect();
     (selected, deferred)
 }
@@ -535,11 +589,13 @@ async fn snapshot_data_chunk(
             .get(&(contract_id.clone(), key_hash.clone()))
             .copied();
 
-        match entry_opt {
-            Some(entry) => {
-                if latest_ledger == Some(entry.last_modified_ledger) {
-                    continue;
-                }
+        let action = snapshot_action(
+            latest_ledger,
+            entry_opt.as_ref().map(|e| e.last_modified_ledger),
+        );
+        match (entry_opt, action) {
+            (_, SnapshotAction::Unchanged | SnapshotAction::Absent) => continue,
+            (Some(entry), _) => {
                 ins_contract.push(contract_id.clone());
                 ins_key_hash.push(key_hash.clone());
                 ins_key.push(decode_scval(key));
@@ -551,12 +607,10 @@ async fn snapshot_data_chunk(
                 ins_deleted.push(false);
                 ins_archived.push(false);
             }
-            None => {
-                // No entry returned. Only record a tombstone if we have history
-                // for this key; otherwise there is nothing stale to correct.
-                if latest_ledger.is_none() {
-                    continue;
-                }
+            (None, _) => {
+                // No entry returned and the key has history (`Absent` was
+                // skipped above): record a tombstone so `/data` stops
+                // reporting the stale value.
                 let tip = match rpc.get_latest_ledger().await {
                     Ok(tip) => tip,
                     Err(e) => {
@@ -714,8 +768,7 @@ async fn entry_archived(rpc: &RpcClient, contract_id: &str, key: &ScVal, tip: i6
         .get_contract_data_ttl(contract_id, key, ContractDataDurability::Persistent)
         .await
     {
-        Ok(Some(live_until)) => live_until > tip,
-        Ok(None) => false,
+        Ok(live_until) => is_archived(ContractDataDurability::Persistent, live_until, tip),
         Err(e) => {
             debug!(contract_id, error = %e, "TTL lookup failed; assuming deleted");
             false
@@ -805,7 +858,7 @@ async fn try_write_snapshot_data(
     .bind(&ledger_key_hash)
     .fetch_one(pool)
     .await?;
-    if latest == Some(entry.last_modified_ledger) {
+    if snapshot_action(latest, Some(entry.last_modified_ledger)) == SnapshotAction::Unchanged {
         return Ok(());
     }
 
@@ -879,28 +932,23 @@ fn decode_scval(v: &ScVal) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stellar_xdr::curr::ContractDataDurability::{Persistent, Temporary};
+    use stellar_xdr::curr::ScSymbol;
 
-    /// Pure prioritisation helper mirroring `cap_and_prioritise_*`: given items
-    /// with their last-snapshot ledger (`None` = never snapshotted), return the
-    /// selected indices in priority order and the deferred count.
+    /// Shorthand: the production prioritiser.
     fn prioritise(lasts: &[Option<i64>], max_per_cycle: usize) -> (Vec<usize>, usize) {
-        if max_per_cycle == 0 || lasts.len() <= max_per_cycle {
-            return ((0..lasts.len()).collect(), 0);
-        }
-        let mut indexed: Vec<(usize, i64)> = lasts
-            .iter()
-            .enumerate()
-            .map(|(idx, last)| (idx, last.unwrap_or(i64::MIN)))
-            .collect();
-        indexed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let deferred = indexed.len() - max_per_cycle;
-        let selected = indexed
-            .into_iter()
-            .take(max_per_cycle)
-            .map(|(i, _)| i)
-            .collect();
-        (selected, deferred)
+        prioritise_by_staleness(lasts, max_per_cycle)
     }
+
+    fn contract_id(byte: u8) -> String {
+        stellar_strkey::Contract([byte; 32]).to_string()
+    }
+
+    fn sym(s: &str) -> ScVal {
+        ScVal::Symbol(ScSymbol(s.try_into().unwrap()))
+    }
+
+    // ── per-cycle cap / prioritisation (#746) ──────────────────────────────
 
     #[test]
     fn cap_zero_means_unlimited() {
@@ -917,9 +965,23 @@ mod tests {
     }
 
     #[test]
+    fn cap_exactly_at_limit_selects_all_in_input_order() {
+        let (selected, deferred) = prioritise(&[Some(30), None, Some(10)], 3);
+        assert_eq!(selected, vec![0, 1, 2]);
+        assert_eq!(deferred, 0);
+    }
+
+    #[test]
+    fn cap_on_empty_input_selects_nothing() {
+        let (selected, deferred) = prioritise(&[], 3);
+        assert!(selected.is_empty());
+        assert_eq!(deferred, 0);
+    }
+
+    #[test]
     fn cap_truncates_and_defers_remainder() {
         let (selected, deferred) = prioritise(&[Some(10), Some(20), Some(30), Some(40)], 2);
-        assert_eq!(selected.len(), 2);
+        assert_eq!(selected, vec![0, 1]);
         assert_eq!(deferred, 2);
     }
 
@@ -938,5 +1000,130 @@ mod tests {
         let (selected, deferred) = prioritise(&lasts, 2);
         assert_eq!(selected, vec![0, 1]);
         assert_eq!(deferred, 1);
+    }
+
+    #[test]
+    fn cap_orders_several_never_snapshotted_by_input_order() {
+        let lasts = [Some(1), None, Some(0), None];
+        let (selected, deferred) = prioritise(&lasts, 3);
+        assert_eq!(selected, vec![1, 3, 2]);
+        assert_eq!(deferred, 1);
+    }
+
+    #[test]
+    fn cap_selected_and_deferred_partition_the_input() {
+        let lasts: Vec<Option<i64>> = (0..10)
+            .map(|i| if i % 3 == 0 { None } else { Some(100 - i) })
+            .collect();
+        let (selected, deferred) = prioritise(&lasts, 4);
+        assert_eq!(selected.len(), 4);
+        assert_eq!(selected.len() + deferred, lasts.len());
+        let mut unique = selected.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), selected.len(), "no index selected twice");
+    }
+
+    // ── change detection / dedup ───────────────────────────────────────────
+
+    #[test]
+    fn never_stored_entry_is_written() {
+        assert_eq!(snapshot_action(None, Some(100)), SnapshotAction::Write);
+    }
+
+    #[test]
+    fn entry_at_stored_ledger_is_unchanged() {
+        let action = snapshot_action(Some(100), Some(100));
+        assert_eq!(action, SnapshotAction::Unchanged);
+    }
+
+    #[test]
+    fn entry_modified_after_stored_ledger_is_written() {
+        assert_eq!(snapshot_action(Some(100), Some(101)), SnapshotAction::Write);
+    }
+
+    #[test]
+    fn entry_with_a_different_older_ledger_is_still_written() {
+        // Any ledger that differs from the stored one is a change; the insert's
+        // ON CONFLICT handles exact duplicates.
+        assert_eq!(snapshot_action(Some(100), Some(90)), SnapshotAction::Write);
+    }
+
+    #[test]
+    fn vanished_entry_with_history_gets_a_tombstone() {
+        assert_eq!(snapshot_action(Some(100), None), SnapshotAction::Tombstone);
+    }
+
+    #[test]
+    fn vanished_entry_without_history_writes_nothing() {
+        assert_eq!(snapshot_action(None, None), SnapshotAction::Absent);
+    }
+
+    // ── durability / archival ──────────────────────────────────────────────
+
+    #[test]
+    fn durability_strings_match_the_stored_form() {
+        assert_eq!(durability_str(Persistent), "persistent");
+        assert_eq!(durability_str(Temporary), "temporary");
+    }
+
+    #[test]
+    fn persistent_entry_with_ttl_ahead_of_tip_is_archived() {
+        assert!(is_archived(Persistent, Some(200), 100));
+    }
+
+    #[test]
+    fn persistent_entry_with_expired_ttl_is_deleted() {
+        assert!(!is_archived(Persistent, Some(100), 100));
+        assert!(!is_archived(Persistent, Some(50), 100));
+    }
+
+    #[test]
+    fn persistent_entry_without_ttl_is_deleted() {
+        assert!(!is_archived(Persistent, None, 100));
+    }
+
+    #[test]
+    fn temporary_entry_is_never_archived() {
+        assert!(!is_archived(Temporary, Some(1_000), 100));
+    }
+
+    // ── key hashing ────────────────────────────────────────────────────────
+
+    #[test]
+    fn ledger_key_hash_distinguishes_durability() {
+        let cid = contract_id(7);
+        let key = sym("Counter");
+        let persistent = ledger_key_hash(&cid, &key, Persistent).unwrap();
+        let temporary = ledger_key_hash(&cid, &key, Temporary).unwrap();
+        assert_ne!(persistent, temporary);
+        assert_eq!(persistent.len(), 64, "hex-encoded SHA-256");
+    }
+
+    #[test]
+    fn ledger_key_hash_is_deterministic_and_contract_scoped() {
+        let key = sym("Counter");
+        let a1 = ledger_key_hash(&contract_id(1), &key, Persistent).unwrap();
+        let a2 = ledger_key_hash(&contract_id(1), &key, Persistent).unwrap();
+        let b = ledger_key_hash(&contract_id(2), &key, Persistent).unwrap();
+        assert_eq!(a1, a2);
+        assert_ne!(a1, b);
+    }
+
+    #[test]
+    fn ledger_key_hash_rejects_an_invalid_contract_id() {
+        let err = ledger_key_hash("not-a-contract", &sym("k"), Persistent).unwrap_err();
+        assert!(err.to_string().contains("invalid contract id"), "{err}");
+    }
+
+    #[test]
+    fn legacy_key_hash_ignores_durability_and_dedups_equal_keys() {
+        // The legacy key hash (used for batch dedup) depends on the key alone.
+        let a = key_hash_of(&sym("Balance")).unwrap();
+        let b = key_hash_of(&sym("Balance")).unwrap();
+        let c = key_hash_of(&sym("Admin")).unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(a.len(), 64);
     }
 }

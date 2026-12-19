@@ -471,6 +471,187 @@ mod db_tests {
         let later = read_progress_at(db.pool()).await.unwrap().unwrap();
         assert!(later >= first, "progress_at must not move backwards");
     }
+
+    /// Read one `indexer_cursor` counter column back for assertions.
+    async fn counter(pool: &PgPool, column: &str) -> i64 {
+        let sql = format!("SELECT {column}::bigint FROM indexer_cursor WHERE id = 1");
+        sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap()
+    }
+
+    /// Every successful progress write bumps the version by exactly one (#709).
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn each_progress_write_increments_the_version() {
+        let db = new_db().await;
+        let v0 = read_snapshot(db.pool()).await.unwrap().version;
+        write_progress(db.pool(), v0, 100, 100, 0).await.unwrap();
+        let v1 = read_snapshot(db.pool()).await.unwrap().version;
+        write_progress(db.pool(), v1, 200, 200, 0).await.unwrap();
+        let v2 = read_snapshot(db.pool()).await.unwrap().version;
+        assert_eq!(v1, v0 + 1);
+        assert_eq!(v2, v0 + 2);
+    }
+
+    /// A write against a version from the future (never observed) is rejected too.
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn write_with_an_unseen_version_is_rejected() {
+        let db = new_db().await;
+        let snap = read_snapshot(db.pool()).await.unwrap();
+        let err = write_progress(db.pool(), snap.version + 5, 100, 100, 0)
+            .await
+            .expect_err("unseen version must be rejected");
+        let conflict: &CursorConflict = err.downcast_ref().unwrap();
+        assert_eq!(conflict.expected_version, snap.version + 5);
+        assert_eq!(read_snapshot(db.pool()).await.unwrap(), snap);
+    }
+
+    /// On an empty table (row missing) a progress write cannot silently succeed;
+    /// counter writes recreate the row in the not-started state, after which the
+    /// first progress write lands (#708).
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn first_write_on_an_empty_table() {
+        let db = new_db().await;
+        sqlx::query("DELETE FROM indexer_cursor")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            read_snapshot(db.pool()).await.unwrap(),
+            CursorSnapshot {
+                last_processed: None,
+                version: 0
+            }
+        );
+
+        let err = write_progress(db.pool(), 0, 100, 100, 0)
+            .await
+            .expect_err("no row to update");
+        assert!(err.downcast_ref::<CursorConflict>().is_some(), "got: {err}");
+
+        incr_errors(db.pool()).await.unwrap();
+        assert_eq!(counter(db.pool(), "errors_total").await, 1);
+        assert_eq!(read_last_processed(db.pool()).await.unwrap(), None);
+
+        let snap = read_snapshot(db.pool()).await.unwrap();
+        write_progress(db.pool(), snap.version, 100, 100, 3)
+            .await
+            .unwrap();
+        assert_eq!(read_last_processed(db.pool()).await.unwrap(), Some(100));
+        assert_eq!(counter(db.pool(), "events_ingested_total").await, 3);
+    }
+
+    /// Counters accumulate across calls instead of being overwritten.
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn counters_accumulate_across_calls() {
+        let db = new_db().await;
+        let pool = db.pool();
+
+        incr_errors(pool).await.unwrap();
+        incr_errors(pool).await.unwrap();
+        incr_errors(pool).await.unwrap();
+        track_enrichment(pool, 4, 1).await.unwrap();
+        track_enrichment(pool, 6, 2).await.unwrap();
+        track_rpc_call(pool, 10, 2, 1, 0).await.unwrap();
+        track_rpc_call(pool, 5, 1, 0, 1).await.unwrap();
+        track_timestamp_parse_error(pool, 2).await.unwrap();
+        track_timestamp_parse_error(pool, 3).await.unwrap();
+
+        let snap = read_snapshot(pool).await.unwrap();
+        write_progress(pool, snap.version, 100, 110, 7)
+            .await
+            .unwrap();
+        let snap = read_snapshot(pool).await.unwrap();
+        write_progress(pool, snap.version, 150, 160, 8)
+            .await
+            .unwrap();
+
+        assert_eq!(counter(pool, "errors_total").await, 3);
+        assert_eq!(counter(pool, "events_enriched_total").await, 10);
+        assert_eq!(counter(pool, "events_not_enriched_total").await, 3);
+        assert_eq!(counter(pool, "rpc_calls_total").await, 15);
+        assert_eq!(counter(pool, "rpc_errors_total").await, 3);
+        assert_eq!(counter(pool, "rpc_errors_32001_total").await, 1);
+        assert_eq!(counter(pool, "rpc_failovers_total").await, 1);
+        assert_eq!(counter(pool, "timestamp_parse_errors_total").await, 5);
+        assert_eq!(counter(pool, "events_ingested_total").await, 15);
+        assert_eq!(counter(pool, "chain_tip_ledger").await, 160);
+    }
+
+    /// Counter writes never bump the version, so they cannot make the poller's
+    /// own progress write look like a concurrent writer (#709).
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn counter_writes_do_not_bump_the_version() {
+        let db = new_db().await;
+        let snap = read_snapshot(db.pool()).await.unwrap();
+        incr_errors(db.pool()).await.unwrap();
+        track_rpc_call(db.pool(), 1, 0, 0, 0).await.unwrap();
+        track_enrichment(db.pool(), 1, 0).await.unwrap();
+        let after = read_snapshot(db.pool()).await.unwrap();
+        assert_eq!(after.version, snap.version);
+        write_progress(db.pool(), snap.version, 100, 100, 0)
+            .await
+            .expect("cycle's own write must not conflict with counter writes");
+    }
+
+    /// A mid-cycle checkpoint advances the cursor without bumping the version,
+    /// so the cycle's final write still commits; it never moves backwards (#717).
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn checkpoint_advances_without_bumping_the_version() {
+        let db = new_db().await;
+        let snap = read_snapshot(db.pool()).await.unwrap();
+
+        checkpoint_progress(db.pool(), 500).await.unwrap();
+        let mid = read_snapshot(db.pool()).await.unwrap();
+        assert_eq!(mid.last_processed, Some(500));
+        assert_eq!(mid.version, snap.version);
+        assert!(read_progress_at(db.pool()).await.unwrap().is_some());
+
+        checkpoint_progress(db.pool(), 400).await.unwrap();
+        assert_eq!(read_last_processed(db.pool()).await.unwrap(), Some(500));
+
+        write_progress(db.pool(), snap.version, 600, 600, 0)
+            .await
+            .unwrap();
+        assert_eq!(read_last_processed(db.pool()).await.unwrap(), Some(600));
+    }
+
+    /// `last_processed_ledger` never decreases over a mixed sequence of writes.
+    // Multi-thread: `TestDb::drop` blocks its thread while it cleans up the schema.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn last_processed_is_monotonic_over_a_write_sequence() {
+        let db = new_db().await;
+        let mut high = 0;
+        for ledger in [100, 300, 200, 300, 50, 400, 399] {
+            write_progress_locked(db.pool(), ledger, ledger, 0)
+                .await
+                .unwrap();
+            high = high.max(ledger);
+            assert_eq!(read_last_processed(db.pool()).await.unwrap(), Some(high));
+        }
+    }
+
+    /// The conflict error names the version it expected, for operators.
+    #[test]
+    fn conflict_message_names_the_expected_version() {
+        let msg = CursorConflict {
+            expected_version: 42,
+        }
+        .to_string();
+        assert!(msg.contains("expected 42"), "got: {msg}");
+        assert!(msg.contains("another writer"), "got: {msg}");
+    }
 }
 
 #[cfg(test)]

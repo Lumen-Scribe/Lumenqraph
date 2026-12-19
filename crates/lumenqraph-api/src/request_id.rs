@@ -177,4 +177,131 @@ mod tests {
             );
         }
     }
+
+    // ── middleware behaviour (#861) ────────────────────────────────────────
+
+    /// Handler that returns the `RequestId` extension it observed.
+    async fn echo_request_id(req: Request) -> String {
+        match req.extensions().get::<RequestId>() {
+            Some(id) => id.0.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// A router wrapped only in `request_id_middleware`.
+    fn echo_app() -> Router {
+        Router::new()
+            .route("/", get(echo_request_id))
+            .layer(middleware::from_fn(request_id_middleware))
+    }
+
+    /// Send one request (with `header` as `x-request-id`, if any) and return
+    /// the echoed response header and the ID the handler saw.
+    async fn send(header: Option<&[u8]>) -> (String, String) {
+        let mut builder = axum::http::Request::builder().uri("/");
+        if let Some(value) = header {
+            builder = builder.header("x-request-id", HeaderValue::from_bytes(value).unwrap());
+        }
+        let resp = echo_app()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let echoed = resp
+            .headers()
+            .get("x-request-id")
+            .expect("response always carries x-request-id")
+            .to_str()
+            .unwrap()
+            .to_string();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        (echoed, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    fn assert_generated_uuid(id: &str) {
+        let parsed = Uuid::parse_str(id).unwrap_or_else(|_| panic!("not a UUID: {id:?}"));
+        assert_eq!(parsed.get_version_num(), 4, "expected a v4 UUID: {id}");
+    }
+
+    #[tokio::test]
+    async fn missing_header_gets_a_generated_uuid() {
+        let (echoed, seen) = send(None).await;
+        assert_generated_uuid(&echoed);
+        assert_eq!(echoed, seen, "handler and response must agree");
+    }
+
+    #[tokio::test]
+    async fn generated_ids_are_unique_per_request() {
+        let (a, _) = send(None).await;
+        let (b, _) = send(None).await;
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn valid_header_is_echoed_and_exposed_to_handlers() {
+        let id = "client-req_01.trace:abc/42";
+        let (echoed, seen) = send(Some(id.as_bytes())).await;
+        assert_eq!(echoed, id);
+        assert_eq!(seen, id);
+    }
+
+    #[tokio::test]
+    async fn header_at_the_length_limit_is_accepted() {
+        let id = "a".repeat(MAX_REQUEST_ID_LENGTH);
+        let (echoed, _) = send(Some(id.as_bytes())).await;
+        assert_eq!(echoed, id);
+    }
+
+    #[tokio::test]
+    async fn over_long_header_is_replaced() {
+        let id = "a".repeat(MAX_REQUEST_ID_LENGTH + 1);
+        let (echoed, seen) = send(Some(id.as_bytes())).await;
+        assert_generated_uuid(&echoed);
+        assert_eq!(echoed, seen);
+    }
+
+    #[tokio::test]
+    async fn empty_header_is_replaced() {
+        let (echoed, _) = send(Some(&b""[..])).await;
+        assert_generated_uuid(&echoed);
+    }
+
+    #[tokio::test]
+    async fn header_with_disallowed_characters_is_replaced() {
+        for bad in [
+            &b"has space"[..],
+            &b"tab\there"[..],
+            &b"quote\"inject"[..],
+            &b"semi;colon"[..],
+            &b"<script>"[..],
+            &b"json{\"a\":1}"[..],
+        ] {
+            let (echoed, seen) = send(Some(bad)).await;
+            assert_generated_uuid(&echoed);
+            assert_eq!(echoed, seen);
+        }
+    }
+
+    #[tokio::test]
+    async fn non_ascii_header_is_replaced() {
+        // Valid as an opaque header value, but not valid UTF-8 text.
+        let (echoed, _) = send(Some(&[0x80u8, 0xff, b'a'][..])).await;
+        assert_generated_uuid(&echoed);
+    }
+
+    #[test]
+    fn request_id_validation_rules() {
+        assert!(is_valid_request_id("abc-123"));
+        assert!(is_valid_request_id("A.b_c:d/e"));
+        let at_limit = "x".repeat(MAX_REQUEST_ID_LENGTH);
+        let too_long = "x".repeat(MAX_REQUEST_ID_LENGTH + 1);
+        assert!(is_valid_request_id(&at_limit));
+        assert!(!is_valid_request_id(&too_long));
+        assert!(!is_valid_request_id(""));
+        assert!(!is_valid_request_id("new\nline"));
+        assert!(!is_valid_request_id("caf\u{e9}"));
+        assert!(!is_valid_request_id("a b"));
+    }
 }

@@ -140,54 +140,151 @@ impl Default for DbConfig {
     }
 }
 
+/// Delay before the first connection retry.
+pub const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// Upper bound for the doubling delay between connection retries.
+pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// The delay after `current`: doubled, capped at [`MAX_RETRY_DELAY`].
+fn next_retry_delay(current: Duration) -> Duration {
+    current.saturating_mul(2).min(MAX_RETRY_DELAY)
+}
+
 /// Connect with bounded exponential backoff so startup tolerates a database
 /// becoming ready after the service process (common in compose deployments).
+///
+/// Error messages, logged or returned, never contain the password from
+/// `database_url`.
 pub async fn connect_with_retry(
     database_url: &str,
     config: &DbConfig,
 ) -> anyhow::Result<sqlx::PgPool> {
-    let mut attempt = 0;
-    let mut retry_delay = Duration::from_secs(1);
-    let max_delay = Duration::from_secs(30);
-    loop {
-        match PgPoolOptions::new()
-            .max_connections(config.max_connections)
-            .min_connections(config.min_connections)
-            .acquire_timeout(Duration::from_secs(config.acquire_timeout_secs))
-            .idle_timeout(Duration::from_secs(config.idle_timeout_secs))
-            // #648: pin every session to UTC so `timestamp`/`timestamptz`
-            // comparisons never depend on the server's default TimeZone.
-            .after_connect(|conn, _meta| {
-                Box::pin(async move {
-                    conn.execute("SET TIME ZONE 'UTC'").await?;
-                    conn.execute("SET application_name = 'lumenqraph'").await?;
-                    conn.execute("SET statement_timeout = '15s'").await?;
-                    Ok(())
-                })
-            })
+    retry_with_backoff(config.connect_retries, move || async move {
+        pool_options(config)
             .connect(database_url)
             .await
-        {
-            Ok(pool) => {
+            .map_err(|error| redact_credentials(&error.to_string(), database_url))
+    })
+    .await
+    .map_err(|error| {
+        anyhow!(
+            "failed to connect to Postgres after {} retries: {error}",
+            config.connect_retries
+        )
+    })
+}
+
+/// Pool settings applied to every connection attempt.
+fn pool_options(config: &DbConfig) -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(config.max_connections)
+        .min_connections(config.min_connections)
+        .acquire_timeout(Duration::from_secs(config.acquire_timeout_secs))
+        .idle_timeout(Duration::from_secs(config.idle_timeout_secs))
+        // #648: pin every session to UTC so `timestamp`/`timestamptz`
+        // comparisons never depend on the server's default TimeZone.
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                conn.execute("SET TIME ZONE 'UTC'").await?;
+                conn.execute("SET application_name = 'lumenqraph'").await?;
+                conn.execute("SET statement_timeout = '15s'").await?;
+                Ok(())
+            })
+        })
+}
+
+/// The retry loop behind [`connect_with_retry`], with the connector injected
+/// so it can be tested with virtual time. Makes up to `retries + 1` attempts,
+/// sleeping [`INITIAL_RETRY_DELAY`] after the first failure and doubling the
+/// delay (capped at [`MAX_RETRY_DELAY`]) after each further one. Returns the
+/// last error once the retries are exhausted.
+async fn retry_with_backoff<T, E, F, Fut>(retries: u32, mut connect: F) -> Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    let mut attempt = 0;
+    let mut retry_delay = INITIAL_RETRY_DELAY;
+    loop {
+        match connect().await {
+            Ok(value) => {
                 if attempt > 0 {
                     info!(attempt, "successfully connected to Postgres after retries");
                 }
-                return Ok(pool);
+                return Ok(value);
             }
-            Err(error) if attempt < config.connect_retries => {
+            Err(error) if attempt < retries => {
                 attempt += 1;
-                warn!(%error, attempt, max_retries = config.connect_retries, retry_delay_secs = retry_delay.as_secs(), "failed to connect to Postgres, retrying");
+                warn!(%error, attempt, max_retries = retries, retry_delay_secs = retry_delay.as_secs(), "failed to connect to Postgres, retrying");
                 tokio::time::sleep(retry_delay).await;
-                retry_delay = (retry_delay * 2).min(max_delay);
+                retry_delay = next_retry_delay(retry_delay);
             }
-            Err(error) => {
-                return Err(anyhow!(
-                    "failed to connect to Postgres after {} retries: {error}",
-                    config.connect_retries
-                ))
-            }
+            Err(error) => return Err(error),
         }
     }
+}
+
+const REDACTED: &str = "***";
+
+/// Remove every credential in `database_url` from `message`: the URL itself
+/// (replaced by a password-free form), the userinfo password, and a
+/// `password=` query parameter, in raw and percent-decoded form.
+fn redact_credentials(message: &str, database_url: &str) -> String {
+    let mut out = message.to_string();
+    let Ok(parsed) = url::Url::parse(database_url) else {
+        // Unparseable: never echo the URL at all.
+        if !database_url.is_empty() {
+            out = out.replace(database_url, "<database url>");
+        }
+        return out;
+    };
+
+    let mut secrets: Vec<String> = Vec::new();
+    if let Some(password) = parsed.password() {
+        secrets.push(password.to_string());
+        secrets.push(percent_decode(password));
+    }
+    for (key, value) in parsed.query_pairs() {
+        if key.eq_ignore_ascii_case("password") {
+            secrets.push(value.into_owned());
+        }
+    }
+
+    let mut safe_url = parsed.clone();
+    if parsed.password().is_some() {
+        let _ = safe_url.set_password(Some(REDACTED));
+    }
+    out = out.replace(database_url, safe_url.as_str());
+
+    // Longest first, so a secret that contains another is removed whole.
+    secrets.retain(|s| !s.is_empty());
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for secret in &secrets {
+        out = out.replace(secret.as_str(), REDACTED);
+    }
+    out
+}
+
+/// Decode `%XX` escapes; invalid escapes are kept as-is.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -286,5 +383,261 @@ mod tests {
         assert!(body.contains("lumenqraph_db_pool_acquire_duration_seconds_bucket{le=\"+Inf\"} "));
         assert!(body.contains("lumenqraph_db_pool_acquire_duration_seconds_sum "));
         assert!(body.contains("lumenqraph_db_pool_acquire_duration_seconds_count "));
+    }
+
+    // ── connect_with_retry: retry / backoff / failure (#862) ────────────────
+
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
+
+    /// Run `retry_with_backoff` against a connector that fails `failures`
+    /// times, returning the result, the attempt count, and the virtual time
+    /// offset (seconds since start) of every attempt.
+    async fn run_retry(
+        retries: u32,
+        failures: u32,
+    ) -> (Result<&'static str, String>, u32, Vec<u64>) {
+        let attempts = Arc::new(AtomicU32::new(0));
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let start = tokio::time::Instant::now();
+        let result = retry_with_backoff(retries, || {
+            let attempts = attempts.clone();
+            let times = times.clone();
+            async move {
+                times.lock().unwrap().push(start.elapsed().as_secs());
+                let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                if n <= failures {
+                    Err(format!("attempt {n} failed"))
+                } else {
+                    Ok("pool")
+                }
+            }
+        })
+        .await;
+        let times = times.lock().unwrap().clone();
+        (result, attempts.load(Ordering::SeqCst), times)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_attempt_success_does_not_sleep() {
+        let (result, attempts, times) = run_retry(5, 0).await;
+        assert_eq!(result.unwrap(), "pool");
+        assert_eq!(attempts, 1);
+        assert_eq!(times, vec![0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn succeeds_after_n_failures() {
+        let (result, attempts, times) = run_retry(10, 3).await;
+        assert_eq!(result.unwrap(), "pool");
+        assert_eq!(attempts, 4);
+        // Delays 1s, 2s, 4s between attempts.
+        assert_eq!(times, vec![0, 1, 3, 7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_after_connect_retries_with_the_last_error() {
+        let (result, attempts, _) = run_retry(3, u32::MAX).await;
+        assert_eq!(attempts, 4, "one initial attempt plus three retries");
+        assert_eq!(result.unwrap_err(), "attempt 4 failed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_retries_means_a_single_attempt() {
+        let (result, attempts, times) = run_retry(0, u32::MAX).await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+        assert_eq!(times, vec![0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn success_on_the_last_allowed_attempt() {
+        let (result, attempts, _) = run_retry(3, 3).await;
+        assert_eq!(result.unwrap(), "pool");
+        assert_eq!(attempts, 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backoff_doubles_and_caps_at_thirty_seconds() {
+        let (_, _, times) = run_retry(8, u32::MAX).await;
+        let gaps: Vec<u64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(gaps, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn next_retry_delay_doubles_then_saturates() {
+        let secs = Duration::from_secs;
+        assert_eq!(next_retry_delay(secs(1)), secs(2));
+        assert_eq!(next_retry_delay(secs(16)), MAX_RETRY_DELAY);
+        assert_eq!(next_retry_delay(MAX_RETRY_DELAY), MAX_RETRY_DELAY);
+        assert_eq!(next_retry_delay(Duration::MAX), MAX_RETRY_DELAY);
+    }
+
+    #[test]
+    fn redaction_removes_the_userinfo_password() {
+        let url = "postgres://indexer:hunter2-secret@db.internal:5432/lumenqraph";
+        let safe = "postgres://indexer:***@db.internal:5432/lumenqraph";
+        let msg = format!("connect {url}: password hunter2-secret rejected");
+        let out = redact_credentials(&msg, url);
+        assert!(!out.contains("hunter2-secret"), "got: {out}");
+        assert!(out.contains(safe), "got: {out}");
+    }
+
+    #[test]
+    fn redaction_handles_percent_encoded_passwords() {
+        let url = "postgres://u:p%40ss%2Fw0rd@localhost/db";
+        let out = redact_credentials("auth failed for p@ss/w0rd and p%40ss%2Fw0rd", url);
+        assert!(!out.contains("p@ss/w0rd"), "got: {out}");
+        assert!(!out.contains("p%40ss%2Fw0rd"), "got: {out}");
+    }
+
+    #[test]
+    fn redaction_removes_a_password_query_parameter() {
+        let url = "postgres://u@localhost/db?password=qwerty-123&sslmode=disable";
+        let out = redact_credentials(&format!("bad url {url}"), url);
+        assert!(!out.contains("qwerty-123"), "got: {out}");
+    }
+
+    #[test]
+    fn redaction_never_echoes_an_unparseable_url() {
+        let url = "not a url :secret@";
+        let out = redact_credentials(&format!("invalid: {url}"), url);
+        assert!(!out.contains("secret"), "got: {out}");
+    }
+
+    #[test]
+    fn redaction_leaves_messages_without_credentials_alone() {
+        let url = "postgres://u@localhost/db";
+        assert_eq!(
+            redact_credentials("connection refused", url),
+            "connection refused"
+        );
+    }
+
+    /// End to end: an unreachable database yields an error that names the
+    /// retry count and contains no credentials.
+    #[tokio::test]
+    async fn connect_failure_message_is_credential_free() {
+        let url = "postgres://lumen:Sup3rS3cretPw@127.0.0.1:1/lumenqraph";
+        let config = DbConfig {
+            acquire_timeout_secs: 1,
+            connect_retries: 0,
+            ..DbConfig::default()
+        };
+        let err = connect_with_retry(url, &config)
+            .await
+            .expect_err("port 1 is not a Postgres server");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("after 0 retries"), "got: {msg}");
+        assert!(!msg.contains("Sup3rS3cretPw"), "got: {msg}");
+    }
+
+    // ── documented defaults vs. code ───────────────────────────────────────
+
+    fn repo_file(rel: &str) -> String {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = root.join(rel);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => panic!("read {}: {e}", path.display()),
+        }
+    }
+
+    /// The first integer literal after `needle` in `src` (the default passed
+    /// to the env helper next to the variable name).
+    fn default_after(src: &str, needle: &str) -> u32 {
+        let Some(pos) = src.find(needle) else {
+            panic!("{needle} not found");
+        };
+        let rest = &src[pos + needle.len()..];
+        let digits: String = rest
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit() || *c == '_')
+            .filter(|c| *c != '_')
+            .collect();
+        match digits.parse() {
+            Ok(n) => n,
+            Err(_) => panic!("no default after {needle}"),
+        }
+    }
+
+    /// (service row in docs/DEPLOYMENT.md, source file, max-connections needle,
+    /// connect-retries needle).
+    const SERVICES: [(&str, &str, &str, &str); 4] = [
+        (
+            "Indexer",
+            "crates/lumenqraph-indexer/src/config.rs",
+            "\"INDEXER_DATABASE_MAX_CONNECTIONS\",",
+            "\"INDEXER_DATABASE_CONNECT_RETRIES\",",
+        ),
+        (
+            "API",
+            "crates/lumenqraph-api/src/config.rs",
+            "env_range(\"DATABASE_MAX_CONNECTIONS\",",
+            "env_range(\"DATABASE_CONNECT_RETRIES\",",
+        ),
+        (
+            "MCP",
+            "crates/lumenqraph-mcp/src/main.rs",
+            "\"MCP_DATABASE_MAX_CONNECTIONS\",",
+            "\"MCP_DATABASE_CONNECT_RETRIES\",",
+        ),
+        (
+            "Webhooks",
+            "crates/lumenqraph-webhooks/src/config.rs",
+            "parse(\"DATABASE_MAX_CONNECTIONS\",",
+            "parse(\"DATABASE_CONNECT_RETRIES\",",
+        ),
+    ];
+
+    fn documented_max_connections(doc: &str, service: &str) -> u32 {
+        let prefix = format!("| {service} |");
+        let row = doc
+            .lines()
+            .find(|l| l.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no `{prefix}` row in docs/DEPLOYMENT.md"));
+        row.split('|')
+            .nth(2)
+            .and_then(|c| c.trim().parse().ok())
+            .unwrap_or_else(|| panic!("bad max-connections cell in {row:?}"))
+    }
+
+    #[test]
+    fn documented_pool_defaults_match_the_code() {
+        let doc = repo_file("docs/DEPLOYMENT.md");
+        let defaults = DbConfig::default();
+        let mut total = 0;
+        for (service, file, max_needle, retries_needle) in SERVICES {
+            let src = repo_file(file);
+            let documented = documented_max_connections(&doc, service);
+            let in_code = default_after(&src, max_needle);
+            assert_eq!(documented, in_code, "{service}: {file}");
+            total += documented;
+
+            let retries = default_after(&src, retries_needle);
+            assert_eq!(retries, defaults.connect_retries, "{service}");
+        }
+
+        let total_row = doc
+            .lines()
+            .find(|l| l.starts_with("| **Total budget** |"))
+            .expect("total budget row");
+        let expected = format!("**{total}**");
+        assert!(total_row.contains(&expected), "{total_row}");
+    }
+
+    #[test]
+    fn documented_backoff_range_matches_the_code() {
+        let doc = repo_file("docs/DEPLOYMENT.md");
+        let range = format!(
+            "({}\u{2013}{} seconds)",
+            INITIAL_RETRY_DELAY.as_secs(),
+            MAX_RETRY_DELAY.as_secs()
+        );
+        assert!(
+            doc.contains(&range),
+            "docs/DEPLOYMENT.md should describe the backoff as {range}"
+        );
     }
 }
