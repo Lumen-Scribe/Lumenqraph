@@ -8,6 +8,7 @@
     "build": "esbuild src/main.ts --bundle --minify --outfile=dist/explorer.js && node scripts/build.mjs",
     "dev": "esbuild src/main.ts --bundle --watch --outfile=dist/explorer.js",
     "lint": "eslint src --max-warnings=0",
+    "typecheck": "tsc --noEmit",
     "test": "playwright test",
     "test:debug": "playwright test --debug"
   },

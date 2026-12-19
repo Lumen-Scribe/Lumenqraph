@@ -568,18 +568,29 @@ See the [SDK README](sdk/typescript/README.md) for the full method list.
 
 Everything above — typed events, decoded interfaces, typed read calls — is exactly the structured, self-describing metadata an AI agent needs to work with a chain. [`lumenqraph-mcp`](crates/lumenqraph-mcp) exposes it as a [Model Context Protocol](https://modelcontextprotocol.io) server, so **Claude (Desktop or Code) or any MCP client can discover, query, and call any Soroban contract** — with no hand-written tool schemas, because the schemas come from each contract's on-chain interface.
 
-It's a standard stdio JSON-RPC server that reuses the same Postgres and read-layer encoder as the API, and offers four tools:
+It's a standard stdio JSON-RPC server that reuses the same Postgres and read-layer encoder as the API, and offers **17 tools**:
 
 | Tool | What the agent can do |
 | --- | --- |
 | `list_contracts` | See which contracts are indexed, with event counts. |
 | `get_contract_interface` | Discover a contract's functions (typed inputs/outputs), events, and user-defined types. |
+| `list_contract_functions` | List a contract's callable functions with typed inputs and outputs. |
 | `get_contract_upgrades` | Read a contract's interface history: every version, its diff, and whether the change was breaking. |
+| `diff_contract_interface` | Diff two interface versions of a contract and see what was added, removed, or changed. |
 | `get_contract_state` | Read a contract's current (and historical) instance storage. |
 | `get_contract_data` | Read a contract's per-key state — individual entries like token holder balances. |
+| `get_contract_stats` | Read time-series event counts for a contract over a window and resolution. |
 | `query_events` | Read a contract's recent events, decoded and enriched. |
+| `get_event` | Fetch a single event by its unique id. |
+| `get_transaction_events` | List all indexed events emitted by a transaction, in emission order. |
+| `query_transfers` | Read materialized token transfers, filterable by `from`/`to`. |
+| `query_swaps` | Read materialized AMM swap events. |
+| `query_nft_events` | Read materialized NFT events (mint/transfer/burn). |
+| `query_liquidity_events` | Read materialized liquidity events (add/remove). |
 | `call_contract` | Invoke a view function read-only and get a typed result (args type-checked against the spec). |
 | `simulate_call` | Dry-run any call and preview the result, the events it would emit, and its cost. |
+
+See [docs/MCP.md](docs/MCP.md) for each tool's full parameter schema and example conversations.
 
 ### Quick start
 

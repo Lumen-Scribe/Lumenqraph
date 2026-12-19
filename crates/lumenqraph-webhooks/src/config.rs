@@ -37,25 +37,47 @@ pub struct Config {
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive destructuring (no `..`) so that adding a field to `Config`
+        // fails to compile until it is logged here.
+        let Config {
+            database_url,
+            tick_secs,
+            batch_size,
+            max_attempts,
+            connect_timeout_secs,
+            total_timeout_secs,
+            max_concurrent_per_host,
+            max_concurrent_deliveries,
+            failure_threshold,
+            metrics_bind_addr,
+            db_max_connections,
+            db_min_connections,
+            db_acquire_timeout_secs,
+            db_idle_timeout_secs,
+            db_connect_retries,
+            encryption_key: _,
+            delivery_retention_days,
+            pending_max_age_days,
+        } = self;
         f.debug_struct("Config")
-            .field("database_url", &redact_database_url(&self.database_url))
-            .field("tick_secs", &self.tick_secs)
-            .field("batch_size", &self.batch_size)
-            .field("max_attempts", &self.max_attempts)
-            .field("connect_timeout_secs", &self.connect_timeout_secs)
-            .field("total_timeout_secs", &self.total_timeout_secs)
-            .field("max_concurrent_per_host", &self.max_concurrent_per_host)
-            .field("max_concurrent_deliveries", &self.max_concurrent_deliveries)
-            .field("failure_threshold", &self.failure_threshold)
-            .field("metrics_bind_addr", &self.metrics_bind_addr)
-            .field("db_max_connections", &self.db_max_connections)
-            .field("db_min_connections", &self.db_min_connections)
-            .field("db_acquire_timeout_secs", &self.db_acquire_timeout_secs)
-            .field("db_idle_timeout_secs", &self.db_idle_timeout_secs)
-            .field("db_connect_retries", &self.db_connect_retries)
+            .field("database_url", &redact_database_url(database_url))
+            .field("tick_secs", tick_secs)
+            .field("batch_size", batch_size)
+            .field("max_attempts", max_attempts)
+            .field("connect_timeout_secs", connect_timeout_secs)
+            .field("total_timeout_secs", total_timeout_secs)
+            .field("max_concurrent_per_host", max_concurrent_per_host)
+            .field("max_concurrent_deliveries", max_concurrent_deliveries)
+            .field("failure_threshold", failure_threshold)
+            .field("metrics_bind_addr", metrics_bind_addr)
+            .field("db_max_connections", db_max_connections)
+            .field("db_min_connections", db_min_connections)
+            .field("db_acquire_timeout_secs", db_acquire_timeout_secs)
+            .field("db_idle_timeout_secs", db_idle_timeout_secs)
+            .field("db_connect_retries", db_connect_retries)
             .field("encryption_key", &"[REDACTED]")
-            .field("delivery_retention_days", &self.delivery_retention_days)
-            .field("pending_max_age_days", &self.pending_max_age_days)
+            .field("delivery_retention_days", delivery_retention_days)
+            .field("pending_max_age_days", pending_max_age_days)
             .finish()
     }
 }
@@ -255,5 +277,50 @@ mod tests {
         let key = "LUMENQRAPH_WEBHOOKS_TEST_UNSET";
         std::env::remove_var(key);
         assert_eq!(parse::<u64>(key, 3).unwrap(), 3);
+    }
+
+    #[test]
+    fn debug_output_contains_every_field_and_redacts_secrets() {
+        let mut cfg = Config::for_test();
+        cfg.database_url = "postgres://user:supersecret@localhost/db".to_string();
+        cfg.encryption_key = "9f3a6c1e0b7d4a2f8e5c91b3d6a04f7e2c8b5d1a9e6f3c0b7a4d2e8f1c5b9a36".to_string();
+        let rendered = format!("{cfg:?}");
+        for field in [
+            "database_url",
+            "tick_secs",
+            "batch_size",
+            "max_attempts",
+            "connect_timeout_secs",
+            "total_timeout_secs",
+            "max_concurrent_per_host",
+            "max_concurrent_deliveries",
+            "failure_threshold",
+            "metrics_bind_addr",
+            "db_max_connections",
+            "db_min_connections",
+            "db_acquire_timeout_secs",
+            "db_idle_timeout_secs",
+            "db_connect_retries",
+            "encryption_key",
+            "delivery_retention_days",
+            "pending_max_age_days",
+        ] {
+            assert!(
+                rendered.contains(field),
+                "Debug output should contain field {field}: {rendered}"
+            );
+        }
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "encryption_key should be redacted: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&cfg.encryption_key),
+            "encryption_key value must not appear: {rendered}"
+        );
+        assert!(
+            !rendered.contains("supersecret"),
+            "database_url password must not appear: {rendered}"
+        );
     }
 }

@@ -74,48 +74,82 @@ pub struct Config {
 
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Exhaustive destructuring (no `..`): adding a field to `Config` breaks
+        // compilation here until it is also logged.
+        let Config {
+            database_url,
+            rpc_url,
+            rpc_urls,
+            contract_ids,
+            event_topic_filters,
+            poll_interval_secs,
+            page_size,
+            start_ledger,
+            max_catchup_ledgers,
+            state_indexing,
+            key_indexing,
+            balance_key_symbol,
+            balance_key_durability,
+            key_templates,
+            retention_ledgers,
+            spec_version_retention,
+            upgrade_watch,
+            reorg_overlap_ledgers,
+            rpc_timeout_secs,
+            rpc_max_retry_after_secs,
+            rpc_headers,
+            enrichment_warn_threshold,
+            spec_cache_max_entries,
+            spec_fetch_concurrency,
+            max_consecutive_errors,
+            degraded_poll_interval_secs,
+            max_state_keys_per_cycle,
+            max_state_contracts_per_cycle,
+        } = self;
+
         f.debug_struct("Config")
-            .field("database_url", &redact_database_url(&self.database_url))
-            .field("rpc_url", &lumenqraph_core::redact_url(&self.rpc_url))
+            .field("database_url", &redact_database_url(database_url))
+            .field("rpc_url", &lumenqraph_core::redact_url(rpc_url))
             .field(
                 "rpc_urls",
-                &self
-                    .rpc_urls
+                &rpc_urls
                     .iter()
                     .map(|u| lumenqraph_core::redact_url(u))
                     .collect::<Vec<_>>(),
             )
-            .field("contract_ids", &self.contract_ids)
-            .field("event_topic_filters", &self.event_topic_filters)
-            .field("poll_interval_secs", &self.poll_interval_secs)
-            .field("page_size", &self.page_size)
-            .field("start_ledger", &self.start_ledger)
-            .field("max_catchup_ledgers", &self.max_catchup_ledgers)
-            .field("state_indexing", &self.state_indexing)
-            .field("key_indexing", &self.key_indexing)
-            .field("balance_key_symbol", &self.balance_key_symbol)
-            .field("balance_key_durability", &self.balance_key_durability)
-            .field("key_templates", &self.key_templates)
-            .field("retention_ledgers", &self.retention_ledgers)
-            .field("spec_version_retention", &self.spec_version_retention)
-            .field("upgrade_watch", &self.upgrade_watch)
-            .field("reorg_overlap_ledgers", &self.reorg_overlap_ledgers)
-            .field("rpc_timeout_secs", &self.rpc_timeout_secs)
-            .field("rpc_max_retry_after_secs", &self.rpc_max_retry_after_secs)
+            .field("contract_ids", contract_ids)
+            .field("event_topic_filters", event_topic_filters)
+            .field("poll_interval_secs", poll_interval_secs)
+            .field("page_size", page_size)
+            .field("start_ledger", start_ledger)
+            .field("max_catchup_ledgers", max_catchup_ledgers)
+            .field("state_indexing", state_indexing)
+            .field("key_indexing", key_indexing)
+            .field("balance_key_symbol", balance_key_symbol)
+            .field("balance_key_durability", balance_key_durability)
+            .field("key_templates", key_templates)
+            .field("retention_ledgers", retention_ledgers)
+            .field("spec_version_retention", spec_version_retention)
+            .field("upgrade_watch", upgrade_watch)
+            .field("reorg_overlap_ledgers", reorg_overlap_ledgers)
+            .field("rpc_timeout_secs", rpc_timeout_secs)
+            .field("rpc_max_retry_after_secs", rpc_max_retry_after_secs)
             .field(
                 "rpc_headers",
-                &self
-                    .rpc_headers
+                &rpc_headers
                     .keys()
                     .map(|name| format!("{name}: [REDACTED]"))
                     .collect::<Vec<_>>(),
             )
-            .field("enrichment_warn_threshold", &self.enrichment_warn_threshold)
-            .field("spec_cache_max_entries", &self.spec_cache_max_entries)
-            .field("max_state_keys_per_cycle", &self.max_state_keys_per_cycle)
+            .field("enrichment_warn_threshold", enrichment_warn_threshold)
+            .field("spec_cache_max_entries", spec_cache_max_entries)
+            .field("spec_fetch_concurrency", spec_fetch_concurrency)
+            .field("max_consecutive_errors", max_consecutive_errors)
+            .field("degraded_poll_interval_secs", degraded_poll_interval_secs)
+            .field("max_state_keys_per_cycle", max_state_keys_per_cycle)
             .field(
                 "max_state_contracts_per_cycle",
-                &self.max_state_contracts_per_cycle,
+                max_state_contracts_per_cycle,
             )
             .finish()
     }
@@ -737,6 +771,81 @@ mod tests {
         assert_eq!(h.get("x-api-key").unwrap().to_str().unwrap(), "k2");
         assert!(parse_rpc_headers("").unwrap().is_empty());
         assert!(parse_rpc_headers("   ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn debug_output_contains_every_config_field() {
+        let _guard = env_lock();
+        let saved: Vec<(String, Option<String>)> = [
+            "DATABASE_URL",
+            "RPC_URL",
+            "RPC_URLS",
+            "RPC_HEADERS",
+            "SPEC_FETCH_CONCURRENCY",
+            "MAX_CONSECUTIVE_ERRORS",
+            "DEGRADED_POLL_INTERVAL_SECS",
+        ]
+        .iter()
+        .map(|k| ((*k).to_string(), std::env::var(k).ok()))
+        .collect();
+
+        std::env::set_var("DATABASE_URL", "postgres://user:supersecret@localhost/test");
+        std::env::set_var("RPC_URL", "https://example.com");
+        std::env::remove_var("RPC_URLS");
+        std::env::remove_var("RPC_HEADERS");
+        std::env::set_var("SPEC_FETCH_CONCURRENCY", "7");
+        std::env::set_var("MAX_CONSECUTIVE_ERRORS", "11");
+        std::env::set_var("DEGRADED_POLL_INTERVAL_SECS", "123");
+
+        let cfg = Config::from_env().expect("config should load");
+        let dbg = format!("{cfg:?}");
+
+        for field in [
+            "database_url",
+            "rpc_url",
+            "rpc_urls",
+            "contract_ids",
+            "event_topic_filters",
+            "poll_interval_secs",
+            "page_size",
+            "start_ledger",
+            "max_catchup_ledgers",
+            "state_indexing",
+            "key_indexing",
+            "balance_key_symbol",
+            "balance_key_durability",
+            "key_templates",
+            "retention_ledgers",
+            "spec_version_retention",
+            "upgrade_watch",
+            "reorg_overlap_ledgers",
+            "rpc_timeout_secs",
+            "rpc_max_retry_after_secs",
+            "rpc_headers",
+            "enrichment_warn_threshold",
+            "spec_cache_max_entries",
+            "spec_fetch_concurrency",
+            "max_consecutive_errors",
+            "degraded_poll_interval_secs",
+            "max_state_keys_per_cycle",
+            "max_state_contracts_per_cycle",
+        ] {
+            assert!(dbg.contains(field), "Debug output missing `{field}`: {dbg}");
+        }
+        assert!(dbg.contains("spec_fetch_concurrency: 7"), "{dbg}");
+        assert!(dbg.contains("max_consecutive_errors: 11"), "{dbg}");
+        assert!(dbg.contains("degraded_poll_interval_secs: 123"), "{dbg}");
+        assert!(
+            !dbg.contains("supersecret"),
+            "Debug must redact the database password: {dbg}"
+        );
+
+        for (key, value) in saved {
+            match value {
+                Some(v) => std::env::set_var(&key, v),
+                None => std::env::remove_var(&key),
+            }
+        }
     }
 
     #[test]

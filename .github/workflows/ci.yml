@@ -619,6 +619,16 @@ jobs:
         run: npm ci
       - name: Lint
         run: npm run lint
+      # Issue #887: type-check with Node typings excluded from src/ so
+      # browser code cannot depend on Node globals by accident.
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Reject NodeJS types in browser source
+        run: |
+          if grep -rn NodeJS src; then
+            echo "::error::NodeJS types must not be used in explorer/src (browser code)."
+            exit 1
+          fi
       - name: Build
         run: npm run build
       # Issue #637: index.html is a source file. The build must never rewrite
@@ -630,6 +640,22 @@ jobs:
         run: npx playwright install --with-deps chromium firefox webkit
       - name: Test (Playwright smoke)
         run: npm test
+
+  # Issue #888: every MCP tool registered in crates/lumenqraph-mcp must be
+  # documented in docs/MCP.md, so agents can discover and allowlist them.
+  mcp-tools-docs:
+    name: MCP Tools Documentation Drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Check every registered MCP tool is documented
+        run: python3 scripts/check_mcp_tools_docs.py
 
   # Validate Grafana dashboard metrics against metrics defined in Rust code
   # Issue #642: the sample Prometheus config must scrape every service that

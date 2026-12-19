@@ -130,18 +130,161 @@ silently sending RPC calls to the wrong network.
 
 ## Tools
 
-The MCP server exposes eight tools for agents to discover and query Soroban contracts:
+The MCP server exposes 17 tools for agents to discover and query Soroban contracts. Every tool is listed by `tools/list` with its JSON input schema; the parameters below mirror those schemas.
+
+### Overview
 
 | Tool | Purpose |
 | --- | --- |
 | `list_contracts` | List all indexed contracts with event counts and ledger ranges |
 | `get_contract_interface` | Get a contract's decoded on-chain interface (functions, events, types) |
+| `list_contract_functions` | List just the functions of a contract's interface (names, inputs, outputs) |
 | `get_contract_upgrades` | View a contract's interface history with semantic diffs and breaking-change detection |
+| `diff_contract_interface` | Diff two versions of a contract's interface and flag breaking changes |
+| `get_contract_stats` | Get aggregate statistics for a contract (event counts, ledger range, activity) |
 | `get_contract_state` | Read a contract's current (and historical) instance storage |
 | `get_contract_data` | Read a contract's per-key state — individual entries like token balances |
 | `query_events` | Query recent indexed events for a contract, newest first |
+| `get_event` | Fetch a single indexed event by its id |
+| `get_transaction_events` | Fetch all indexed events emitted by a single transaction |
+| `query_transfers` | Query indexed token transfer events |
+| `query_swaps` | Query indexed swap events |
+| `query_liquidity_events` | Query indexed liquidity (deposit/withdraw) events |
+| `query_nft_events` | Query indexed NFT (mint/transfer/burn) events |
 | `call_contract` | Invoke a contract's view function read-only via RPC simulation, with type-checking |
 | `simulate_call` | Dry-run ANY contract call (including state-changing ones) without submitting it |
+
+### Parameters
+
+#### `list_contracts`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `limit` | integer | optional | Maximum number of contracts to return |
+| `offset` | integer | optional | Number of contracts to skip (pagination) |
+
+#### `get_contract_interface`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) to fetch the interface for |
+| `version` | integer | optional | Specific interface version; defaults to the latest |
+
+#### `list_contract_functions`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) whose functions to list |
+| `version` | integer | optional | Specific interface version; defaults to the latest |
+
+#### `get_contract_upgrades`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) whose upgrade history to return |
+
+#### `diff_contract_interface`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) to diff |
+| `from_version` | integer | required | Older interface version to diff from |
+| `to_version` | integer | optional | Newer interface version to diff to; defaults to the latest |
+
+#### `get_contract_stats`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) to compute statistics for |
+
+#### `get_contract_state`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) whose instance storage to read |
+| `ledger` | integer | optional | Ledger sequence to read historical state at; defaults to the latest |
+
+#### `get_contract_data`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) whose per-key state to read |
+| `key` | string | optional | Specific storage key to read; omit to list all keys |
+| `ledger` | integer | optional | Ledger sequence to read historical state at; defaults to the latest |
+
+#### `query_events`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | optional | Restrict results to events from this contract |
+| `topic` | string | optional | Restrict results to events matching this topic |
+| `limit` | integer | optional | Maximum number of events to return |
+| `offset` | integer | optional | Number of events to skip (pagination) |
+
+#### `get_event`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `event_id` | string | required | Identifier of the indexed event to fetch |
+
+#### `get_transaction_events`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `transaction_hash` | string | required | Transaction hash whose emitted events to fetch |
+
+#### `query_transfers`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | optional | Restrict results to transfers from this token contract |
+| `from` | string | optional | Restrict results to transfers sent from this address |
+| `to` | string | optional | Restrict results to transfers sent to this address |
+| `limit` | integer | optional | Maximum number of transfers to return |
+| `offset` | integer | optional | Number of transfers to skip (pagination) |
+
+#### `query_swaps`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | optional | Restrict results to swaps from this contract |
+| `limit` | integer | optional | Maximum number of swaps to return |
+| `offset` | integer | optional | Number of swaps to skip (pagination) |
+
+#### `query_liquidity_events`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | optional | Restrict results to liquidity events from this contract |
+| `limit` | integer | optional | Maximum number of events to return |
+| `offset` | integer | optional | Number of events to skip (pagination) |
+
+#### `query_nft_events`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | optional | Restrict results to NFT events from this contract |
+| `token_id` | string | optional | Restrict results to events for this token id |
+| `limit` | integer | optional | Maximum number of events to return |
+| `offset` | integer | optional | Number of events to skip (pagination) |
+
+#### `call_contract`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) to call |
+| `function` | string | required | Name of the view function to invoke |
+| `args` | object | optional | Named arguments matching the function's input types |
+
+#### `simulate_call`
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `contract_id` | string | required | Contract ID (`C...`) to simulate a call against |
+| `function` | string | required | Name of the function to simulate |
+| `args` | object | optional | Named arguments matching the function's input types |
+| `source_account` | string | optional | Account (`G...`) used as the simulation source |
+=======
 
 ## Connect to Claude Desktop
 
@@ -314,6 +457,87 @@ What's the balance of account GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJEEN4S7JJLR42CPWX2B
 {
   "result": "1000000",
   "type": "i128"
+}
+```
+
+### Agent: "What changed in the latest upgrade?"
+
+**Agent prompt:**
+```
+Contract CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 was upgraded recently. What changed in its interface, and is the change breaking?
+```
+
+**Agent uses:** `diff_contract_interface` with:
+- `contract_id: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4"`
+- `from_version: 1`
+- `to_version: 2`
+
+**Result:**
+```json
+{
+  "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+  "from_version": 1,
+  "to_version": 2,
+  "breaking": true,
+  "added_functions": ["mint"],
+  "removed_functions": [],
+  "changed_functions": [
+    {
+      "name": "transfer",
+      "change": "output_changed",
+      "before": "bool",
+      "after": "i128"
+    }
+  ],
+  "added_events": [],
+  "removed_events": []
+}
+```
+
+### Agent: "Show recent transfer history"
+
+**Agent prompt:**
+```
+Show the last 10 transfers involving GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJEEN4S7JJLR42CPWX2BKXBQZ, and then show every event emitted by the most recent transaction.
+```
+
+**Agent uses:** `query_transfers` with:
+- `to: "GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJEEN4S7JJLR42CPWX2BKXBQZ"`
+- `limit: 10`
+
+**Result:**
+```json
+{
+  "transfers": [
+    {
+      "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      "from": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "to": "GBRPYHIL2CI3WHZDTOOQFC6EB4KJJGUJEEN4S7JJLR42CPWX2BKXBQZ",
+      "amount": "500000",
+      "ledger": 789456,
+      "transaction_hash": "9f2c1e7b4a5d6c8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"
+    }
+    // ... more transfers
+  ]
+}
+```
+
+**Agent uses:** `get_transaction_events` with:
+- `transaction_hash: "9f2c1e7b4a5d6c8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"`
+
+**Result:**
+```json
+{
+  "transaction_hash": "9f2c1e7b4a5d6c8e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70",
+  "events": [
+    {
+      "id": "evt_0001",
+      "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      "topics": ["transfer", "GAAAA...WHF", "GBRPY...XBQZ"],
+      "data": { "amount": "500000" },
+      "ledger": 789456
+    }
+  ]
 }
 ```
 

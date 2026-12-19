@@ -305,52 +305,88 @@ impl ApiConfig {
 /// encryption key never reach the logs.
 impl fmt::Debug for ApiConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Exhaustive destructuring (no `..`): adding a field to `ApiConfig`
+        // breaks compilation here until it is emitted in the startup log.
+        let ApiConfig {
+            database_url,
+            db,
+            bind_addr,
+            rpc_url,
+            rpc_timeout_secs,
+            request_timeout_secs,
+            shutdown_timeout_secs,
+            max_body_bytes,
+            cors_allowed_origins,
+            explorer_dir,
+            require_auth,
+            anon_rate_limit,
+            rate_limit,
+            rpc_require_auth,
+            rpc_anon_rate_limit,
+            metrics_require_auth,
+            trust_xff,
+            max_concurrent_per_ip,
+            call_cache_max_entries,
+            call_cache_ttl_secs,
+            read_max_request_size,
+            read_max_args_size,
+            readyz_lag_threshold,
+            readyz_max_age_secs,
+            health_max_lag_ledgers,
+            health_max_stale_secs,
+            readyz_require_fresh_index,
+            api_key_cache_capacity,
+            api_key_cache_ttl_secs,
+            api_key_cache_neg_ttl_secs,
+            graphql,
+            webhook_encryption_key,
+            webhook_delivery_retention_days,
+            admin_token,
+            mounts,
+            proxy,
+        } = self;
+
         f.debug_struct("ApiConfig")
-            .field("database_url", &redact_url(&self.database_url))
-            .field("db", &self.db)
-            .field("bind_addr", &self.bind_addr)
-            .field("rpc_url", &redact_url(&self.rpc_url))
-            .field("rpc_timeout_secs", &self.rpc_timeout_secs)
-            .field("request_timeout_secs", &self.request_timeout_secs)
-            .field("shutdown_timeout_secs", &self.shutdown_timeout_secs)
-            .field("max_body_bytes", &self.max_body_bytes)
-            .field("cors_allowed_origins", &self.cors_allowed_origins)
-            .field("explorer_dir", &self.explorer_dir)
-            .field("require_auth", &self.require_auth)
-            .field("anon_rate_limit", &self.anon_rate_limit)
-            .field("rate_limit_backend", &self.rate_limit.backend)
-            .field("rate_limit_fail_mode", &self.rate_limit.fail_mode)
-            .field("rpc_require_auth", &self.rpc_require_auth)
-            .field("rpc_anon_rate_limit", &self.rpc_anon_rate_limit)
-            .field("metrics_require_auth", &self.metrics_require_auth)
-            .field("trust_xff", &self.trust_xff)
-            .field("max_concurrent_per_ip", &self.max_concurrent_per_ip)
-            .field("call_cache_max_entries", &self.call_cache_max_entries)
-            .field("call_cache_ttl_secs", &self.call_cache_ttl_secs)
-            .field("read_max_request_size", &self.read_max_request_size)
-            .field("read_max_args_size", &self.read_max_args_size)
-            .field("readyz_lag_threshold", &self.readyz_lag_threshold)
-            .field("readyz_max_age_secs", &self.readyz_max_age_secs)
-            .field("health_max_lag_ledgers", &self.health_max_lag_ledgers)
-            .field("health_max_stale_secs", &self.health_max_stale_secs)
-            .field(
-                "readyz_require_fresh_index",
-                &self.readyz_require_fresh_index,
-            )
-            .field("api_key_cache_capacity", &self.api_key_cache_capacity)
-            .field("api_key_cache_ttl_secs", &self.api_key_cache_ttl_secs)
-            .field(
-                "api_key_cache_neg_ttl_secs",
-                &self.api_key_cache_neg_ttl_secs,
-            )
-            .field("graphql", &self.graphql)
+            .field("database_url", &redact_url(database_url))
+            .field("db", db)
+            .field("bind_addr", bind_addr)
+            .field("rpc_url", &redact_url(rpc_url))
+            .field("rpc_timeout_secs", rpc_timeout_secs)
+            .field("request_timeout_secs", request_timeout_secs)
+            .field("shutdown_timeout_secs", shutdown_timeout_secs)
+            .field("max_body_bytes", max_body_bytes)
+            .field("cors_allowed_origins", cors_allowed_origins)
+            .field("explorer_dir", explorer_dir)
+            .field("require_auth", require_auth)
+            .field("anon_rate_limit", anon_rate_limit)
+            .field("rate_limit_backend", &rate_limit.backend)
+            .field("rate_limit_fail_mode", &rate_limit.fail_mode)
+            .field("rpc_require_auth", rpc_require_auth)
+            .field("rpc_anon_rate_limit", rpc_anon_rate_limit)
+            .field("metrics_require_auth", metrics_require_auth)
+            .field("trust_xff", trust_xff)
+            .field("max_concurrent_per_ip", max_concurrent_per_ip)
+            .field("call_cache_max_entries", call_cache_max_entries)
+            .field("call_cache_ttl_secs", call_cache_ttl_secs)
+            .field("read_max_request_size", read_max_request_size)
+            .field("read_max_args_size", read_max_args_size)
+            .field("readyz_lag_threshold", readyz_lag_threshold)
+            .field("readyz_max_age_secs", readyz_max_age_secs)
+            .field("health_max_lag_ledgers", health_max_lag_ledgers)
+            .field("health_max_stale_secs", health_max_stale_secs)
+            .field("readyz_require_fresh_index", readyz_require_fresh_index)
+            .field("api_key_cache_capacity", api_key_cache_capacity)
+            .field("api_key_cache_ttl_secs", api_key_cache_ttl_secs)
+            .field("api_key_cache_neg_ttl_secs", api_key_cache_neg_ttl_secs)
+            .field("graphql", graphql)
             .field("webhook_encryption_key", &"[REDACTED]")
             .field(
                 "webhook_delivery_retention_days",
-                &self.webhook_delivery_retention_days,
+                webhook_delivery_retention_days,
             )
-            .field("mounts", &self.mounts)
-            .field("proxy", &self.proxy)
+            .field("admin_token", &admin_token.as_ref().map(|_| "[REDACTED]"))
+            .field("mounts", mounts)
+            .field("proxy", proxy)
             .finish()
     }
 }
@@ -547,6 +583,62 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("[REDACTED]"));
         assert!(!debug.contains("super-secret-webhook-key"));
+    }
+
+    #[test]
+    fn debug_output_contains_every_field_and_redacts_secrets() {
+        let mut config = ApiConfig::test_default();
+        config.database_url = "postgres://user:hunter2@db:5432/x".into();
+        config.rpc_url = "https://user:rpcpass@rpc.example".into();
+        config.webhook_encryption_key = "super-secret-webhook-key".into();
+        config.admin_token = Some("super-secret-admin-token".into());
+
+        let debug = format!("{config:?}");
+        for field in [
+            "database_url",
+            "db",
+            "bind_addr",
+            "rpc_url",
+            "rpc_timeout_secs",
+            "request_timeout_secs",
+            "shutdown_timeout_secs",
+            "max_body_bytes",
+            "cors_allowed_origins",
+            "explorer_dir",
+            "require_auth",
+            "anon_rate_limit",
+            "rate_limit_backend",
+            "rate_limit_fail_mode",
+            "rpc_require_auth",
+            "rpc_anon_rate_limit",
+            "metrics_require_auth",
+            "trust_xff",
+            "max_concurrent_per_ip",
+            "call_cache_max_entries",
+            "call_cache_ttl_secs",
+            "read_max_request_size",
+            "read_max_args_size",
+            "readyz_lag_threshold",
+            "readyz_max_age_secs",
+            "health_max_lag_ledgers",
+            "health_max_stale_secs",
+            "readyz_require_fresh_index",
+            "api_key_cache_capacity",
+            "api_key_cache_ttl_secs",
+            "api_key_cache_neg_ttl_secs",
+            "graphql",
+            "webhook_encryption_key",
+            "webhook_delivery_retention_days",
+            "admin_token",
+            "mounts",
+            "proxy",
+        ] {
+            assert!(debug.contains(field), "Debug output missing {field}: {debug}");
+        }
+        assert!(!debug.contains("hunter2"));
+        assert!(!debug.contains("rpcpass"));
+        assert!(!debug.contains("super-secret-webhook-key"));
+        assert!(!debug.contains("super-secret-admin-token"));
     }
 }
 

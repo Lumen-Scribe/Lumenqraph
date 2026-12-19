@@ -40,6 +40,16 @@ YYYYMMDDHHMM_short_description.sql
 
 For example `202610051430_webhook_retry_backoff.sql`. Timestamps are unique per author-minute and sort correctly, so parallel PRs cannot collide. The `0030+` numbers above exist only to resolve the historical duplicates; new work should not continue that sequence.
 
+## Manual helper (`scripts/setup_db.sh`)
+
+`scripts/setup_db.sh` is a **manual helper for inspection and hand-application only**. It is not the supported way to migrate a database.
+
+- It applies each migration file in its own single transaction (`psql --single-transaction`), so a failing file leaves no partial changes.
+- It aborts before running anything if two files under `migrations/` share a numeric version prefix.
+- It does **not** write `_sqlx_migrations` rows, so the services will refuse to start against a database migrated this way.
+
+Use `lumenqraph-indexer migrate` (or `make migrate`) to apply migrations; that path records versions in `_sqlx_migrations` and is what the services expect.
+
 ## Append-only rule
 
 **Released migrations are never edited, renamed or deleted.** sqlx stores a checksum per applied migration and refuses to start when a file's contents change:
