@@ -115,7 +115,7 @@ Lumenqraph is ideal for developers seeking **complete ownership of their data** 
 | 📡 **Live event streaming** *(experimental)* | `GET /contracts/:id/events/stream` Server-Sent Events with resume support. Currently broken on `main` ([#545](https://github.com/Lumen-Scribe/Lumenqraph/issues/545), [#569](https://github.com/Lumen-Scribe/Lumenqraph/issues/569)). |
 | 📦 **Client SDKs** | TypeScript (`@lumenqraph/sdk`, zero-dependency, cursor-paginating async iterators, webhook verification, SSE) and Python (`sdk/python`, sync + async clients). |
 | 📣 **Signed webhooks** | `event` and `upgrade` subscriptions with contract/event/topic filters. Deliveries are signed (`X-Lumenqraph-Signature: t=…,v1=…`, HMAC-SHA256 over timestamp + body), secrets are encrypted at rest, retries use exponential backoff, and failing endpoints auto-disable. Delivery history, redrive, re-enable and test endpoints. Secret rotation is experimental ([#564](https://github.com/Lumen-Scribe/Lumenqraph/issues/564)). |
-| 🔑 **Auth & rate limiting** | SHA-256-hashed API keys with per-key request limits, IP-based anonymous limits, tighter limits on RPC-backed routes, and per-IP concurrency caps. Keys are created with `scripts/gen_api_key.sh`; there is no key-management API yet ([#431](https://github.com/Lumen-Scribe/Lumenqraph/issues/431)). |
+| 🔑 **Auth & rate limiting** | SHA-256-hashed API keys with per-key request limits, IP-based anonymous limits, tighter limits on RPC-backed routes, and per-IP concurrency caps. Keys can be created with `scripts/gen_api_key.sh` or managed over HTTP with the admin API (`ADMIN_TOKEN`; create, list, revoke, rotate). |
 | 🧾 **Audit log** | Authenticated requests and failed key attempts are recorded in the `audit_log` table ([#558](https://github.com/Lumen-Scribe/Lumenqraph/issues/558) tracks moving this off the request path). |
 | 📊 **Observability** | Prometheus `/metrics`, `/health` (chain-tip lag, unrecovered missed ledger ranges), `/livez` and `/readyz`, plus a Grafana dashboard and Prometheus alert rules in [`monitoring/`](monitoring/). |
 | ⏪ **Backfill & maintenance** | One-shot RPC backfill (bounded by RPC retention), `reenrich` to re-decode stored events, and `POST /contracts/:id/refresh` to force a spec re-fetch. `reenrich` is currently unreliable ([#597](https://github.com/Lumen-Scribe/Lumenqraph/issues/597)). |
@@ -219,6 +219,7 @@ All configuration is via environment variables (see [`.env.example`](.env.exampl
 | `INSTANCE_MOUNTS` | *(unset)* | Comma-separated list of sibling instances to reverse-proxy under path prefixes (e.g. `testnet=http://127.0.0.1:8081`). Enables serving multiple networks from one deployment. See [Multi-network deployments](#multi-network-deployments). |
 | `CORS_ALLOWED_ORIGINS` | *(unset)* | Comma-separated list of allowed origins for CORS requests (e.g. `https://example.com`), `*` to allow all origins, or unset for same-origin only (no CORS headers added, default behavior). |
 | `REQUIRE_API_KEY` | `false` | Require a valid API key on data routes. |
+| `ADMIN_TOKEN` | *(unset)* | Bearer credential for the `/admin/keys` API. When unset (default) the admin routes behave as if they do not exist (`404`), so no admin surface is exposed. Set a strong random value (for example `openssl rand -hex 32`) to enable key management over HTTP. API keys, including keys with the `admin` scope, are not accepted here. |
 | `METRICS_REQUIRE_API_KEY` | `false` | Require a valid API key on `GET /metrics`. When `false` (default) the endpoint is public. Set to `true` in production when the API is internet-accessible to avoid leaking operational telemetry. |
 | `MAX_REQUEST_BODY_BYTES` | `65536` | Maximum request body size in bytes (64 KB). Axum returns `413` for larger bodies. Protects `POST /call`, `POST /simulate`, and `POST /graphql` from large-payload denial-of-service. Replaces the old `API_MAX_BODY_BYTES` variable (kept as a fallback alias). |
 | `ANON_RATE_LIMIT_PER_MIN` | `60` | Requests/min for unauthenticated callers. |
@@ -269,6 +270,10 @@ Base URL defaults to `http://localhost:8080`. Full reference: [docs/API.md](docs
 | `POST` | `/webhooks` | Create a subscription. |
 | `GET` | `/webhooks` | List subscriptions (secrets omitted). |
 | `DELETE` | `/webhooks/:id` | Delete a subscription. |
+| `GET` | `/admin/keys` | List API-key metadata (never plaintext). *(admin API; `404` unless `ADMIN_TOKEN` is set)* |
+| `POST` | `/admin/keys` | Create an API key; the plaintext key is returned once. *(admin API)* |
+| `POST` | `/admin/keys/:prefix/revoke` | Revoke a key immediately (idempotent). *(admin API)* |
+| `POST` | `/admin/keys/:prefix/rotate` | Issue a replacement key with the same settings. *(admin API)* |
 
 **Multi-network paths:** When `INSTANCE_MOUNTS` is configured (see [Multi-network deployments](#multi-network-deployments)), all routes above are also available under `/<mount-name>/` prefixes. Example: `GET /<mount-name>/contracts` queries the mounted instance.
 
@@ -310,6 +315,32 @@ DATABASE_URL=... ./scripts/gen_api_key.sh myapp pro 600 --scopes read,rpc --expi
 ```
 
 Scopes are `read`, `rpc`, `webhooks:write` and `admin` (default `read`). `--expires-in` takes `Nd` or `Nh` (default: never expires). The script prints a key prefix to record in audit logs.
+
+### Admin API for API keys
+
+Operators can create, list, revoke and rotate API keys over HTTP. The admin API is **disabled by default**: set `ADMIN_TOKEN` to a strong random value to enable it. When `ADMIN_TOKEN` is unset or empty, every `/admin/keys` route returns `404 not_found`, so an instance that does not opt in exposes no admin surface. When it is set, the caller must send that exact token as `Authorization: Bearer <ADMIN_TOKEN>` (or `x-api-key: <ADMIN_TOKEN>`). Ordinary API keys are not accepted, even keys with the `admin` scope. A missing or wrong token returns `401 unauthorized`.
+
+All admin responses use the standard error body (`{ "code": "...", "error": "..." }`). Validation failures return `400 bad_request`; an unknown key prefix returns `404 not_found`; an ambiguous prefix or an already-revoked key returns `409 conflict`.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `GET /admin/keys` | — | `200`: array of key metadata, newest first. Fields: `key_prefix` (first 8 hex characters of the key's SHA-256 hash), `name`, `tier`, `rate_limit_per_min`, `scopes`, `revoked`, `expires_at`, `last_used_at`, `created_at`. Never includes a plaintext key or full hash. |
+| `POST /admin/keys` | JSON body: `name` (required, 1–100 chars), `tier` (optional, default `free`), `rate_limit_per_min` (optional, default `60`, range 1–100000), `scopes` (optional, default `["read"]`; allowed: `read`, `rpc`, `webhooks:write`, `admin`), `expires_at` (optional RFC 3339 time in the future; omit for no expiry) | `201`: `{ "key": "lqk_...", "key_prefix": "...", ...metadata }`. The plaintext `key` is shown only in this response. |
+| `POST /admin/keys/:prefix/revoke` | Path: `:prefix` = 8–64 lowercase hex characters of a key's SHA-256 hash | `200`: the updated key metadata. Idempotent: revoking an already-revoked key succeeds. `409` if the prefix matches more than one key; use a longer prefix. |
+| `POST /admin/keys/:prefix/rotate` | Path: `:prefix` as above. Optional JSON body: `{ "grace_seconds": 0 }` (0–604800, default `0`) | `200`: `{ "key": "lqk_...", "key_prefix": "...", ...metadata, "previous": { ...metadata } }`. The replacement inherits every setting of the old key. With `grace_seconds = 0` the old key is revoked immediately; with a positive value the old key expires after the grace window. `409` if the prefix is ambiguous or the key is already revoked. |
+
+```bash
+# Create a key, then revoke it by its reported key_prefix
+curl -X POST http://localhost:8080/admin/keys \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"name":"ci-reader","scopes":["read"],"rate_limit_per_min":120}'
+
+curl -X POST http://localhost:8080/admin/keys/3f9a1c2b/revoke \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+Every create, revoke and rotate action is recorded in `audit_log` in the same transaction as the change. Key revocation clears the in-process cache for this API instance; other replicas converge within `API_KEY_CACHE_TTL_SECS`. `ADMIN_TOKEN` is read at startup, so changing it requires a restart.
 
 ## Typed, self-describing decoding
 
@@ -787,6 +818,7 @@ Each item is in one of three states. **Shipped** means the feature is on `main` 
 - [x] Signed webhooks with timestamped signatures, encrypted secrets, filters, auto-disable, redrive and test deliveries
 - [x] Per-contract time-series stats (`/contracts/:id/stats`)
 - [x] Audit log of authenticated API requests
+- [x] Admin API for API-key management: list, create, revoke and rotate keys over HTTP behind `ADMIN_TOKEN` (disabled by default)
 - [x] Multi-RPC failover and missed-ledger-range tracking
 - [x] Grafana dashboard and Prometheus alert rules ([`monitoring/`](monitoring/))
 
@@ -801,7 +833,6 @@ Each item is in one of three states. **Shipped** means the feature is on `main` 
 
 ### Planned
 
-- [ ] Admin API for API-key management: create, list, revoke, rotate ([#431](https://github.com/Lumen-Scribe/Lumenqraph/issues/431))
 - [ ] Read caching shared across API instances
 - [ ] RPC retention read from `getHealth` instead of hard-coded ([#595](https://github.com/Lumen-Scribe/Lumenqraph/issues/595))
 - [ ] First tagged release ([#542](https://github.com/Lumen-Scribe/Lumenqraph/issues/542))
@@ -817,7 +848,6 @@ Contributions toward any of these are very welcome — see [Contributing](#contr
 - **Only the indexer applies migrations.** The API and webhooks services assume the schema is current, so start (or upgrade) the indexer first ([#473](https://github.com/Lumen-Scribe/Lumenqraph/issues/473)). Some released migrations take long locks on large tables; see [docs/MIGRATIONS.md](docs/MIGRATIONS.md#historical-migrations-that-lock-large-tables) before upgrading a busy instance.
 - **Swap, NFT and liquidity endpoints always return empty results** until an indexer writer exists ([#599](https://github.com/Lumen-Scribe/Lumenqraph/issues/599)).
 - **`WEBHOOK_ENCRYPTION_KEY` is required.** The API and webhooks services both fail to start if it is missing, blank, the `.env.example` placeholder, or weak (it must be 64 hex characters or at least 43 base64 characters); generate a shared key with `openssl rand -hex 32`.
-- **No API-key management API.** Mint keys with `scripts/gen_api_key.sh` ([#431](https://github.com/Lumen-Scribe/Lumenqraph/issues/431)).
 
 ## Contributing
 
