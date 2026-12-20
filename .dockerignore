@@ -8,7 +8,8 @@
 #
 # Dockerfile COPYs that must stay visible:
 #   rust-toolchain.toml, Cargo.toml, Cargo.lock, crates/, migrations/,
-#   explorer/ (package.json, package-lock.json, sources for `npm run build`).
+#   explorer/ (package.json, package-lock.json, sources for `npm run build`),
+#   scripts/run-all-in-one.sh (copied into the runtime image for Render).
 # Also kept: docs/examples/webhooks/test_vector.json, pulled in by
 # include_str! in crates/lumenqraph-core/src/crypto.rs (test-only, but the
 # file must exist for `cargo build --all-targets` / `cargo test`).
@@ -23,6 +24,9 @@
 !docs/examples/
 !docs/examples/webhooks/
 !docs/examples/webhooks/test_vector.json
+!scripts/
+scripts/*
+!scripts/run-all-in-one.sh
 
 # Never ship secrets or local state, even if a rule above would allow them.
 .env
