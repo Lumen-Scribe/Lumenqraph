@@ -666,6 +666,45 @@ Requires the contract's interface to be indexed (the first time the indexer saw
 an event from that contract, or when `STATE_INDEXING` is enabled). Stellar Asset
 Contracts (no WASM spec) cannot be generated from.
 
+## Admin API (ADMIN_TOKEN)
+
+These key-management endpoints use the separate `ADMIN_TOKEN` operator
+credential, not an ordinary API key. Send it as `Authorization: Bearer <token>`
+or `x-api-key: <token>`. If `ADMIN_TOKEN` is unset or empty, the endpoints return
+`404` and appear disabled. Once configured, a missing or incorrect token returns
+`401`. See [Configuration](CONFIGURATION.md#admin_token) for secure setup.
+
+### `GET /admin/keys`
+
+Lists key metadata, newest first. The response omits plaintext keys and full
+hashes; each item includes its 8-character `key_prefix`, name, tier, rate limit,
+scopes, revoked state, creation time, and optional expiry/last-used times.
+
+### `POST /admin/keys`
+
+Creates an API key. JSON body requires `name` (1–100 characters); optional
+`tier` defaults to `free`, `rate_limit_per_min` defaults to `60` (range 1–100,000),
+`scopes` defaults to `["read"]` (allowed: `read`, `rpc`, `webhooks:write`,
+`admin`), and `expires_at` may set a future expiry time. Returns `201` with key
+metadata and a plaintext `key` shown only once; store it securely. Invalid input
+returns `400`.
+
+### `POST /admin/keys/:prefix/revoke`
+
+Revokes a key immediately; revocation is idempotent. `prefix` is 8–64 lowercase
+hex characters from the key's SHA-256 hash. Returns `200` with updated metadata;
+malformed prefixes return `400`, no matching key returns `404`, and an ambiguous
+prefix returns `409`.
+
+### `POST /admin/keys/:prefix/rotate`
+
+Issues a replacement key with the same settings. The optional JSON body is
+`{"grace_seconds": 0}`; the default `0` revokes the old key immediately, while
+values up to `604800` allow a grace period in seconds. Returns `200` with the
+replacement plaintext `key` (shown only once), its metadata, and the previous
+key's metadata. Malformed input returns `400`, no matching key returns `404`,
+and an ambiguous prefix or already-revoked key returns `409`.
+
 ## Webhooks (authenticated)
 
 ### `POST /webhooks`
