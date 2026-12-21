@@ -459,14 +459,14 @@ The API service serves indexed data over HTTP, with rate limiting and optional A
 
 ### Body Limits
 
-#### `MAX_BODY_SIZE_BYTES`
+#### `MAX_REQUEST_BODY_BYTES`
 | Property | Value |
 |----------|-------|
-| **Default** | 10MB |
-| **Example** | `1MB` or `100MB` |
-| **Valid Range** | Any valid byte size |
+| **Default** | `65536` bytes (64 KiB) |
+| **Example** | `1048576` (1 MiB) |
+| **Valid Range** | Unsigned integer byte count (`u64`); suffixes such as `MB` are not accepted |
 | **Services** | API |
-| **Tradeoff** | **Memory** vs **Flexibility**: Larger limit = accept larger payloads (e.g., GraphQL queries). Smaller = prevent memory exhaustion. Typical: 1–10MB |
+| **Tradeoff** | **Memory** vs **Flexibility**: Larger limit accepts larger request payloads; smaller limits reduce memory exposure. `API_MAX_BODY_BYTES` is a legacy alias used only when this canonical variable is unset. |
 
 ### Instance Mounts (Proxy)
 
@@ -816,7 +816,7 @@ RUST_LOG=info,lumenqraph_indexer=warn,lumenqraph_api=warn,lumenqraph_webhooks=wa
 
 Lumenqraph validates configuration at startup. The API and webhooks services
 parse every setting once; a present but invalid numeric or boolean value
-(e.g. `ANON_RATE_LIMIT_PER_MIN=6O`, `API_MAX_BODY_BYTES=1MB`,
+(e.g. `ANON_RATE_LIMIT_PER_MIN=6O`, `API_MAX_BODY_BYTES=1048576`,
 `REQUIRE_API_KEY=ture`) stops the service with an error naming the variable
 instead of silently using the default. Booleans accept
 `1/true/yes/on` and `0/false/no/off`. Numeric settings are range-checked:
