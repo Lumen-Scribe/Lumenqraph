@@ -230,15 +230,26 @@ impl Config {
     }
 
     pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Build a `Config` from an arbitrary environment lookup.
+    ///
+    /// `lookup` returns `None` for unset variables. `from_env` passes a closure
+    /// over `std::env::var`; tests pass a closure over a `HashMap` so they never
+    /// mutate the process environment (and therefore never race each other).
+    pub fn from_lookup<F>(lookup: F) -> anyhow::Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let contract_ids: Vec<String> =
-            lumenqraph_core::parse_contract_ids(&std::env::var("CONTRACT_IDS").unwrap_or_default())
+            lumenqraph_core::parse_contract_ids(&lookup("CONTRACT_IDS").unwrap_or_default())
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         // Parse EVENT_TOPIC_FILTERS (#728): a JSON array of topic patterns,
         // e.g. `[["transfer","*","*"],["swap"]]`. Each pattern is one topic
         // set; `*` is a wildcard segment.
-        let event_topic_filters: Vec<Vec<String>> = std::env::var("EVENT_TOPIC_FILTERS")
-            .ok()
+        let event_topic_filters: Vec<Vec<String>> = lookup("EVENT_TOPIC_FILTERS")
             .filter(|s| !s.trim().is_empty())
             .map(|s| -> anyhow::Result<Vec<Vec<String>>> {
                 serde_json::from_str(&s)
@@ -249,16 +260,16 @@ impl Config {
         validate_event_filters(&contract_ids, &event_topic_filters)?;
 
         // Parse numeric config with validation.
-        let poll_interval_secs = env_parse("POLL_INTERVAL_SECS", 5)?;
-        let page_size = env_parse("PAGE_SIZE", 1000)?;
-        let max_catchup_ledgers = env_parse("MAX_CATCHUP_LEDGERS", 4000)?;
-        let retention_ledgers = env_parse("RETENTION_LEDGERS", 0)?;
-        let retention_days = parse_retention_days(std::env::var("RETENTION_DAYS").ok())?;
-        let spec_version_retention = env_parse("SPEC_VERSION_RETENTION", 0)?;
-        let reorg_overlap_ledgers = env_parse("REORG_OVERLAP_LEDGERS", 0)?;
-        let rpc_timeout_secs = env_parse("RPC_TIMEOUT_SECS", 30u64)?;
-        let spec_cache_max_entries = env_parse("SPEC_CACHE_MAX_ENTRIES", 2000usize)?;
-        let spec_fetch_concurrency = env_parse("SPEC_FETCH_CONCURRENCY", 4usize)?;
+        let poll_interval_secs = env_parse(&lookup, "POLL_INTERVAL_SECS", 5)?;
+        let page_size = env_parse(&lookup, "PAGE_SIZE", 1000)?;
+        let max_catchup_ledgers = env_parse(&lookup, "MAX_CATCHUP_LEDGERS", 4000)?;
+        let retention_ledgers = env_parse(&lookup, "RETENTION_LEDGERS", 0)?;
+        let retention_days = parse_retention_days(lookup("RETENTION_DAYS"))?;
+        let spec_version_retention = env_parse(&lookup, "SPEC_VERSION_RETENTION", 0)?;
+        let reorg_overlap_ledgers = env_parse(&lookup, "REORG_OVERLAP_LEDGERS", 0)?;
+        let rpc_timeout_secs = env_parse(&lookup, "RPC_TIMEOUT_SECS", 30u64)?;
+        let spec_cache_max_entries = env_parse(&lookup, "SPEC_CACHE_MAX_ENTRIES", 2000usize)?;
+        let spec_fetch_concurrency = env_parse(&lookup, "SPEC_FETCH_CONCURRENCY", 4usize)?;
         // Validate and clamp PAGE_SIZE to RPC documented bounds (1–10000).
         let page_size = clamp_with_warning("PAGE_SIZE", page_size, 1, 10000);
 
@@ -324,7 +335,7 @@ impl Config {
         // Cap on how long a server-requested Retry-After may hold us (#726).
         let rpc_max_retry_after_secs = clamp_with_warning(
             "RPC_MAX_RETRY_AFTER_SECS",
-            env_parse("RPC_MAX_RETRY_AFTER_SECS", 60u64)?,
+            env_parse(&lookup, "RPC_MAX_RETRY_AFTER_SECS", 60u64)?,
             1,
             3600,
         );
@@ -346,7 +357,7 @@ impl Config {
         );
 
         // Parse ENRICHMENT_WARN_THRESHOLD (0.0-1.0, default 0.5).
-        let enrichment_warn_threshold: f64 = env_parse("ENRICHMENT_WARN_THRESHOLD", 0.5)?;
+        let enrichment_warn_threshold: f64 = env_parse(&lookup, "ENRICHMENT_WARN_THRESHOLD", 0.5)?;
         let enrichment_warn_threshold =
             if enrichment_warn_threshold < 0.0 || enrichment_warn_threshold > 1.0 {
                 tracing::warn!(
@@ -362,8 +373,7 @@ impl Config {
         // Validate BALANCE_KEY_DURABILITY strictly (must be "persistent" or
         // "temporary"). A typo here would silently disable per-key indexing,
         // so fail startup with a clear error instead.
-        let balance_key_durability = std::env::var("BALANCE_KEY_DURABILITY")
-            .ok()
+        let balance_key_durability = lookup("BALANCE_KEY_DURABILITY")
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "persistent".to_string());
         parse_durability(&balance_key_durability).map_err(|e| {
@@ -391,8 +401,7 @@ impl Config {
             "persistent".to_string()
         }
 
-        let key_templates: Vec<KeyTemplate> = std::env::var("KEY_TEMPLATES")
-            .ok()
+        let key_templates: Vec<KeyTemplate> = lookup("KEY_TEMPLATES")
             .filter(|s| !s.trim().is_empty())
             .map(|s| -> anyhow::Result<Vec<KeyTemplate>> {
                 let raw: Vec<KeyTemplateRaw> = serde_json::from_str(&s)
@@ -432,21 +441,27 @@ impl Config {
             })?;
         }
 
-        let max_consecutive_errors = env_parse("MAX_CONSECUTIVE_ERRORS", 20u32)?;
-        let degraded_poll_interval_secs = env_parse("DEGRADED_POLL_INTERVAL_SECS", 300u64)?;
+        let max_consecutive_errors = env_parse(&lookup, "MAX_CONSECUTIVE_ERRORS", 20u32)?;
+        let degraded_poll_interval_secs =
+            env_parse(&lookup, "DEGRADED_POLL_INTERVAL_SECS", 300u64)?;
 
         // Per-cycle caps on state snapshots (#746). Without these, index-all
         // mode reads every holder / active contract every cycle, so RPC cost
         // grows with network size. Clamp to >= 1 so a cycle always progresses.
         let max_state_keys_per_cycle = clamp_with_warning(
             "MAX_STATE_KEYS_PER_CYCLE",
-            env_parse("MAX_STATE_KEYS_PER_CYCLE", DEFAULT_MAX_STATE_KEYS_PER_CYCLE)?,
+            env_parse(
+                &lookup,
+                "MAX_STATE_KEYS_PER_CYCLE",
+                DEFAULT_MAX_STATE_KEYS_PER_CYCLE,
+            )?,
             1,
             usize::MAX,
         );
         let max_state_contracts_per_cycle = clamp_with_warning(
             "MAX_STATE_CONTRACTS_PER_CYCLE",
             env_parse(
+                &lookup,
                 "MAX_STATE_CONTRACTS_PER_CYCLE",
                 DEFAULT_MAX_STATE_CONTRACTS_PER_CYCLE,
             )?,
@@ -454,23 +469,23 @@ impl Config {
             usize::MAX,
         );
 
-        let state_indexing = env_bool("STATE_INDEXING", false);
-        let key_indexing = env_bool("KEY_INDEXING", false);
+        let state_indexing = env_bool(&lookup, "STATE_INDEXING", false);
+        let key_indexing = env_bool(&lookup, "KEY_INDEXING", false);
         // Refuse the unsupported index-all + state/key indexing combination
         // unless the operator explicitly set the per-cycle caps (#746).
         validate_index_all_state_caps(
             &contract_ids,
             state_indexing,
             key_indexing,
-            std::env::var("MAX_STATE_KEYS_PER_CYCLE").ok(),
-            std::env::var("MAX_STATE_CONTRACTS_PER_CYCLE").ok(),
+            lookup("MAX_STATE_KEYS_PER_CYCLE"),
+            lookup("MAX_STATE_CONTRACTS_PER_CYCLE"),
         )?;
 
         // Build the ordered endpoint list: RPC_URLS (comma-separated, priority
         // order) takes precedence; RPC_URL is the single-endpoint fallback for
         // backward compatibility. At least one URL must be present.
         let rpc_urls: Vec<String> = {
-            let multi = std::env::var("RPC_URLS").unwrap_or_default();
+            let multi = lookup("RPC_URLS").unwrap_or_default();
             if !multi.trim().is_empty() {
                 multi
                     .split(',')
@@ -478,7 +493,7 @@ impl Config {
                     .filter(|s| !s.is_empty())
                     .collect()
             } else {
-                vec![env("RPC_URL")?]
+                vec![env(&lookup, "RPC_URL")?]
             }
         };
         if rpc_urls.is_empty() {
@@ -487,23 +502,22 @@ impl Config {
             ));
         }
         let rpc_url = rpc_urls[0].clone();
-        let rpc_headers = parse_rpc_headers(&std::env::var("RPC_HEADERS").unwrap_or_default())?;
+        let rpc_headers = parse_rpc_headers(&lookup("RPC_HEADERS").unwrap_or_default())?;
 
         Ok(Self {
-            database_url: env("DATABASE_URL")?,
+            database_url: env(&lookup, "DATABASE_URL")?,
             rpc_url,
             rpc_urls,
             poll_interval_secs,
             page_size,
-            start_ledger: env_parse("START_LEDGER", 0)?,
+            start_ledger: env_parse(&lookup, "START_LEDGER", 0)?,
             max_catchup_ledgers,
             state_indexing,
             key_indexing,
-            upgrade_watch: env_bool("UPGRADE_WATCH", !contract_ids.is_empty()),
+            upgrade_watch: env_bool(&lookup, "UPGRADE_WATCH", !contract_ids.is_empty()),
             contract_ids,
             event_topic_filters,
-            balance_key_symbol: std::env::var("BALANCE_KEY_SYMBOL")
-                .ok()
+            balance_key_symbol: lookup("BALANCE_KEY_SYMBOL")
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "Balance".to_string()),
             balance_key_durability,
@@ -708,23 +722,30 @@ fn clamp_with_warning<T: std::cmp::PartialOrd + std::fmt::Display + Copy>(
     }
 }
 
-fn env_bool(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .ok()
+fn env_bool<F>(lookup: &F, key: &str, default: bool) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(key)
         .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(default)
 }
 
-fn env(key: &str) -> anyhow::Result<String> {
-    std::env::var(key).with_context(|| format!("missing required env var {key}"))
+fn env<F>(lookup: &F, key: &str) -> anyhow::Result<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(key).with_context(|| format!("missing required env var {key}"))
 }
 
-fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> anyhow::Result<T>
+fn env_parse<F, T>(lookup: &F, key: &str, default: T) -> anyhow::Result<T>
 where
+    F: Fn(&str) -> Option<String>,
+    T: std::str::FromStr,
     T::Err: std::fmt::Display,
 {
-    match std::env::var(key) {
-        Ok(v) if !v.trim().is_empty() => v
+    match lookup(key) {
+        Some(v) if !v.trim().is_empty() => v
             .trim()
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid {key}: {e}")),
@@ -748,7 +769,7 @@ where
     } else {
         common_key
     };
-    env_parse(key, default)
+    env_parse(&|k| std::env::var(k).ok(), key, default)
 }
 
 /// Parse `RPC_HEADERS` into a header map (#725).
@@ -791,12 +812,28 @@ pub fn parse_rpc_headers(raw: &str) -> anyhow::Result<HeaderMap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
-    /// Tests that mutate process env must hold this, or they race under the
-    /// parallel test runner.
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    /// Build a `Config` from a map of env vars, never touching the process
+    /// environment (so tests are safe to run in parallel).
+    fn config_from(vars: &[(&str, &str)]) -> anyhow::Result<Config> {
+        let map: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        Config::from_lookup(|key| map.get(key).cloned())
+    }
+
+    /// Minimal valid environment for `Config::from_lookup`.
+    fn base_env() -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        map.insert("DATABASE_URL".to_string(), "postgres://localhost/test".to_string());
+        map.insert("RPC_URL".to_string(), "https://example.com".to_string());
+        map
+    }
+
+    fn config_from_map(map: &HashMap<String, String>) -> anyhow::Result<Config> {
+        Config::from_lookup(|key| map.get(key).cloned())
     }
 
     #[test]
@@ -820,29 +857,14 @@ mod tests {
 
     #[test]
     fn debug_output_contains_every_config_field() {
-        let _guard = env_lock();
-        let saved: Vec<(String, Option<String>)> = [
-            "DATABASE_URL",
-            "RPC_URL",
-            "RPC_URLS",
-            "RPC_HEADERS",
-            "SPEC_FETCH_CONCURRENCY",
-            "MAX_CONSECUTIVE_ERRORS",
-            "DEGRADED_POLL_INTERVAL_SECS",
-        ]
-        .iter()
-        .map(|k| ((*k).to_string(), std::env::var(k).ok()))
-        .collect();
-
-        std::env::set_var("DATABASE_URL", "postgres://user:supersecret@localhost/test");
-        std::env::set_var("RPC_URL", "https://example.com");
-        std::env::remove_var("RPC_URLS");
-        std::env::remove_var("RPC_HEADERS");
-        std::env::set_var("SPEC_FETCH_CONCURRENCY", "7");
-        std::env::set_var("MAX_CONSECUTIVE_ERRORS", "11");
-        std::env::set_var("DEGRADED_POLL_INTERVAL_SECS", "123");
-
-        let cfg = Config::from_env().expect("config should load");
+        let cfg = config_from(&[
+            ("DATABASE_URL", "postgres://user:supersecret@localhost/test"),
+            ("RPC_URL", "https://example.com"),
+            ("SPEC_FETCH_CONCURRENCY", "7"),
+            ("MAX_CONSECUTIVE_ERRORS", "11"),
+            ("DEGRADED_POLL_INTERVAL_SECS", "123"),
+        ])
+        .expect("config should load");
         let dbg = format!("{cfg:?}");
 
         for field in [

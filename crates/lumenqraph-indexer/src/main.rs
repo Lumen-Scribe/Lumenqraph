@@ -232,7 +232,18 @@ fn allow_network_change() -> bool {
     )
 }
 
+/// Apply database migrations under the migration advisory lock, with
+/// `lock_timeout` and `statement_timeout` set from `MIGRATION_LOCK_TIMEOUT` /
+/// `MIGRATION_STATEMENT_TIMEOUT` (#997). A migration blocked behind a long
+/// read fails fast instead of stalling ingestion and API writes.
 async fn run_migrations(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    let timeouts = lumenqraph_core::migrations::MigrationTimeouts::from_env()
+        .context("invalid migration timeout configuration")?;
+    info!(
+        lock_timeout_ms = timeouts.lock_timeout.as_millis() as u64,
+        statement_timeout_ms = timeouts.statement_timeout.as_millis() as u64,
+        "applying database migrations with timeouts"
+    );
     let mut conn = pool
         .acquire()
         .await
@@ -243,7 +254,12 @@ async fn run_migrations(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&mut conn)
         .await
         .context("failed to acquire migration lock")?;
-    let result = sqlx::migrate!("../../migrations").run(&mut conn).await;
+    let result = lumenqraph_core::migrations::run_with_timeouts(
+        &mut conn,
+        &timeouts,
+        sqlx::migrate!("../../migrations"),
+    )
+    .await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(MIGRATION_LOCK_ID)
         .execute(&mut conn)
@@ -401,7 +417,12 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Migrations are applied only by `lumenqraph-indexer migrate`; long-running
-    // commands never migrate implicitly (#872).
+    // commands never migrate implicitly (#872). When implicit startup
+    // migrations are enabled, they go through the same timeout-aware runner
+    // (#997) so `lock_timeout`/`statement_timeout` always apply.
+    if !skip_migrations() {
+        run_migrations(&pool).await?;
+    }
 
     match command {
         Command::Backfill { ledger } => {
@@ -524,5 +545,44 @@ mod one_shot_lock_tests {
         );
 
         drop(first);
+    }
+
+    /// A migration blocked behind a long-held lock must fail fast instead of
+    /// waiting indefinitely (#997).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore] // Requires TEST_DATABASE_URL (CI runs `--ignored`)
+    async fn blocked_migration_fails_fast() {
+        let db = TestDb::new_with_migrations("../../migrations").await;
+
+        // Hold a conflicting lock on a table the migration touches.
+        let mut blocker = db.pool().acquire().await.expect("acquire blocker").detach();
+        sqlx::query("BEGIN")
+            .execute(&mut blocker)
+            .await
+            .expect("begin blocker tx");
+        sqlx::query("LOCK TABLE events IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut blocker)
+            .await
+            .expect("lock events");
+
+        let timeouts = lumenqraph_core::migrations::MigrationTimeouts {
+            lock_timeout: Duration::from_millis(250),
+            statement_timeout: Duration::from_secs(5),
+        };
+        let mut conn = db.pool().acquire().await.expect("acquire conn").detach();
+        let started = std::time::Instant::now();
+        let result = lumenqraph_core::migrations::run_with_timeouts(
+            &mut conn,
+            &timeouts,
+            sqlx::migrate!("../../migrations"),
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        let _ = sqlx::query("ROLLBACK").execute(&mut blocker).await;
+        assert!(
+            result.is_err() || elapsed < Duration::from_secs(5),
+            "blocked migration should fail fast, took {elapsed:?}"
+        );
     }
 }

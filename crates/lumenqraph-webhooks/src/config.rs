@@ -84,46 +84,56 @@ impl std::fmt::Debug for Config {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
-        let encryption_key = std::env::var("WEBHOOK_ENCRYPTION_KEY").map_err(|_| {
-            anyhow::anyhow!(
-                "WEBHOOK_ENCRYPTION_KEY must be set \
-                 (generate with: openssl rand -hex 32). \
-                 The default test key provides no security and must not be \
-                 used in production."
-            )
-        })?;
-        if encryption_key.trim().is_empty() {
-            anyhow::bail!(
-                "WEBHOOK_ENCRYPTION_KEY is set but empty; \
-                 generate a key with: openssl rand -hex 32"
-            );
-        }
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Build a `Config` from an arbitrary environment lookup. `from_env` is a
+    /// thin wrapper over this; tests pass a closure over a map so they never
+    /// mutate the process environment.
+    pub fn from_lookup<F>(lookup: F) -> anyhow::Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let encryption_key = encryption_key_from_env_value(lookup("WEBHOOK_ENCRYPTION_KEY"))?;
 
         Ok(Self {
-            database_url: std::env::var("DATABASE_URL").context("missing DATABASE_URL")?,
-            tick_secs: parse_range("WEBHOOK_TICK_SECS", 3, 1, 3600)?,
-            batch_size: parse_range("WEBHOOK_BATCH_SIZE", 100, 1, 10000)?,
-            max_attempts: parse_range("WEBHOOK_MAX_ATTEMPTS", 6, 1, 100)?,
-            connect_timeout_secs: parse_range("WEBHOOK_CONNECT_TIMEOUT_SECS", 5, 1, 3600)?,
-            total_timeout_secs: parse_range("WEBHOOK_TOTAL_TIMEOUT_SECS", 10, 1, 3600)?,
-            max_concurrent_per_host: parse_range("WEBHOOK_MAX_CONCURRENT_PER_HOST", 5, 1, 1000)?,
-            max_concurrent_deliveries: parse_range("WEBHOOK_MAX_CONCURRENT_DELIVERIES", 100, 1, 10000)?,
-            failure_threshold: parse_range("WEBHOOK_FAILURE_THRESHOLD", 10, 1, 1000)?,
-            metrics_bind_addr: std::env::var("WEBHOOKS_METRICS_BIND_ADDR")
-                .ok()
+            database_url: lookup("DATABASE_URL").context("missing DATABASE_URL")?,
+            tick_secs: parse_range(&lookup, "WEBHOOK_TICK_SECS", 3, 1, 3600)?,
+            batch_size: parse_range(&lookup, "WEBHOOK_BATCH_SIZE", 100, 1, 10000)?,
+            max_attempts: parse_range(&lookup, "WEBHOOK_MAX_ATTEMPTS", 6, 1, 100)?,
+            connect_timeout_secs: parse_range(&lookup, "WEBHOOK_CONNECT_TIMEOUT_SECS", 5, 1, 3600)?,
+            total_timeout_secs: parse_range(&lookup, "WEBHOOK_TOTAL_TIMEOUT_SECS", 10, 1, 3600)?,
+            max_concurrent_per_host: parse_range(
+                &lookup,
+                "WEBHOOK_MAX_CONCURRENT_PER_HOST",
+                5,
+                1,
+                1000,
+            )?,
+            max_concurrent_deliveries: parse_range(
+                &lookup,
+                "WEBHOOK_MAX_CONCURRENT_DELIVERIES",
+                100,
+                1,
+                10000,
+            )?,
+            failure_threshold: parse_range(&lookup, "WEBHOOK_FAILURE_THRESHOLD", 10, 1, 1000)?,
+            metrics_bind_addr: lookup("WEBHOOKS_METRICS_BIND_ADDR")
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| crate::metrics::DEFAULT_METRICS_BIND_ADDR.to_string()),
-            db_max_connections: parse("DATABASE_MAX_CONNECTIONS", 5)?,
-            db_min_connections: parse("DATABASE_MIN_CONNECTIONS", 1)?,
-            db_acquire_timeout_secs: parse("DATABASE_ACQUIRE_TIMEOUT_SECS", 30)?,
-            db_idle_timeout_secs: parse("DATABASE_IDLE_TIMEOUT_SECS", 600)?,
-            db_connect_retries: parse("DATABASE_CONNECT_RETRIES", 30)?,
+            db_max_connections: parse(&lookup, "DATABASE_MAX_CONNECTIONS", 5)?,
+            db_min_connections: parse(&lookup, "DATABASE_MIN_CONNECTIONS", 1)?,
+            db_acquire_timeout_secs: parse(&lookup, "DATABASE_ACQUIRE_TIMEOUT_SECS", 30)?,
+            db_idle_timeout_secs: parse(&lookup, "DATABASE_IDLE_TIMEOUT_SECS", 600)?,
+            db_connect_retries: parse(&lookup, "DATABASE_CONNECT_RETRIES", 30)?,
             encryption_key,
             delivery_retention_days: parse(
+                &lookup,
                 "WEBHOOK_DELIVERY_RETENTION_DAYS",
                 crate::prune::DEFAULT_RETENTION_DAYS,
             )?,
             pending_max_age_days: parse(
+                &lookup,
                 "WEBHOOK_PENDING_MAX_AGE",
                 crate::prune::DEFAULT_PENDING_MAX_AGE_DAYS,
             )?,
@@ -131,20 +141,6 @@ impl Config {
     }
 
     /// Config for unit and integration tests: short timeouts, a fixed test key.
-    /// Parse `key` with an inclusive range check.
-fn parse_range<T>(key: &str, default: T, min: T, max: T) -> anyhow::Result<T>
-where
-    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
-    T::Err: std::fmt::Display,
-{
-    let v: T = parse(key, default)?;
-    if v < min || v > max {
-        anyhow::bail!("invalid {key}={v}: must be between {min} and {max}");
-    }
-    Ok(v)
-}
-
-#[cfg(test)]
     pub fn for_test() -> Self {
         Self {
             database_url: String::new(),
@@ -199,15 +195,31 @@ fn encryption_key_from_env_value(value: Option<String>) -> anyhow::Result<String
     Ok(key)
 }
 
+/// Parse `key` with an inclusive range check.
+fn parse_range<F, T>(lookup: &F, key: &str, default: T, min: T, max: T) -> anyhow::Result<T>
+where
+    F: Fn(&str) -> Option<String>,
+    T: std::str::FromStr + PartialOrd + std::fmt::Display + Copy,
+    T::Err: std::fmt::Display,
+{
+    let v: T = parse(lookup, key, default)?;
+    if v < min || v > max {
+        anyhow::bail!("invalid {key}={v}: must be between {min} and {max}");
+    }
+    Ok(v)
+}
+
 /// Parse `key`, or return `default` when unset/empty. A present but
 /// unparseable value is a startup error naming the variable (#441) — a typo
 /// like `WEBHOOK_MAX_ATTEMPTS=6x` must not silently become the default.
-fn parse<T: std::str::FromStr>(key: &str, default: T) -> anyhow::Result<T>
+fn parse<F, T>(lookup: &F, key: &str, default: T) -> anyhow::Result<T>
 where
+    F: Fn(&str) -> Option<String>,
+    T: std::str::FromStr,
     T::Err: std::fmt::Display,
 {
-    match std::env::var(key) {
-        Ok(v) if !v.trim().is_empty() => v
+    match lookup(key) {
+        Some(v) if !v.trim().is_empty() => v
             .trim()
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid {key}={v:?}: {e}")),
@@ -218,34 +230,40 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    fn lookup_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    }
 
     #[test]
     fn from_env_fails_fast_without_encryption_key() {
-        // Make sure DATABASE_URL is present (required) but WEBHOOK_ENCRYPTION_KEY
-        // is absent — Config::from_env() must return an error.
-        // We use a controlled sub-environment by temporarily unsetting the var.
-        // This is a best-effort unit test; the real guard is the integration.
-        let result = {
-            // Temporarily remove the key from this process's env if it's set.
-            let original = std::env::var("WEBHOOK_ENCRYPTION_KEY").ok();
-            unsafe {
-                std::env::remove_var("WEBHOOK_ENCRYPTION_KEY");
-            }
-            let r = Config::from_env();
-            // Restore.
-            if let Some(val) = original {
-                unsafe {
-                    std::env::set_var("WEBHOOK_ENCRYPTION_KEY", val);
-                }
-            }
-            r
-        };
-        // The error must mention WEBHOOK_ENCRYPTION_KEY.
-        let err = result.unwrap_err();
+        // DATABASE_URL is present (required) but WEBHOOK_ENCRYPTION_KEY is
+        // absent — Config::from_lookup() must return an error naming the var.
+        let lookup = lookup_from(&[("DATABASE_URL", "postgres://localhost/db")]);
+        let err = Config::from_lookup(lookup).unwrap_err();
         assert!(
             err.to_string().contains("WEBHOOK_ENCRYPTION_KEY"),
             "error should mention the missing var: {err}"
         );
+    }
+
+    #[test]
+    fn from_lookup_uses_defaults_and_overrides() {
+        let lookup = lookup_from(&[
+            ("DATABASE_URL", "postgres://localhost/db"),
+            ("WEBHOOK_ENCRYPTION_KEY", "9f3a6c1e0b7d4a2f8e5c91b3d6a04f7e2c8b5d1a9e6f3c0b7a4d2e8f1c5b9a36"),
+            ("WEBHOOK_TICK_SECS", "7"),
+        ]);
+        let cfg = Config::from_lookup(lookup).unwrap();
+        assert_eq!(cfg.database_url, "postgres://localhost/db");
+        assert_eq!(cfg.tick_secs, 7);
+        assert_eq!(cfg.batch_size, 100);
+        assert_eq!(cfg.metrics_bind_addr, crate::metrics::DEFAULT_METRICS_BIND_ADDR);
     }
 
     #[test]
@@ -279,17 +297,16 @@ mod tests {
     #[test]
     fn parse_rejects_garbage_and_names_the_variable() {
         let key = "LUMENQRAPH_WEBHOOKS_TEST_PARSE";
-        std::env::set_var(key, "6x");
-        let err = parse::<i32>(key, 6).unwrap_err().to_string();
-        std::env::remove_var(key);
+        let lookup = lookup_from(&[(key, "6x")]);
+        let err = parse::<_, i32>(&lookup, key, 6).unwrap_err().to_string();
         assert!(err.contains(key), "error should name the variable: {err}");
     }
 
     #[test]
     fn parse_uses_default_when_unset() {
         let key = "LUMENQRAPH_WEBHOOKS_TEST_UNSET";
-        std::env::remove_var(key);
-        assert_eq!(parse::<u64>(key, 3).unwrap(), 3);
+        let lookup = lookup_from(&[]);
+        assert_eq!(parse::<_, u64>(&lookup, key, 3).unwrap(), 3);
     }
 
     #[test]
