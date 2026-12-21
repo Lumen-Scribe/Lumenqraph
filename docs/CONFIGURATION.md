@@ -361,6 +361,25 @@ The API service serves indexed data over HTTP, with rate limiting and optional A
 
 ### Authentication
 
+#### `ADMIN_TOKEN`
+| Property | Value |
+|----------|-------|
+| **Default** | Unset or empty (admin key-management routes return `404` and appear disabled) |
+| **Example** | `$(openssl rand -hex 32)` |
+| **Valid Range** | Any non-empty, header-safe secret; the API does not enforce a minimum length or format |
+| **Services** | API |
+| **Tradeoff** | **Admin access** vs **Exposure**: This separate operator credential protects `GET/POST /admin/keys` and the revoke/rotate routes. When configured, missing or incorrect credentials return `401`; when unset or empty, these routes return `404`. Provide it as `Authorization: Bearer <token>` or `x-api-key: <token>`. |
+
+For production, use at least 32 bytes of cryptographically random secret material
+(64 hexadecimal characters). This is a recommendation, not a server-enforced
+minimum. Generate a value with:
+
+```bash
+export ADMIN_TOKEN="$(openssl rand -hex 32)"
+```
+
+Store the value in a deployment secret manager and never commit it.
+
 #### `REQUIRE_API_KEY`
 | Property | Value |
 |----------|-------|
