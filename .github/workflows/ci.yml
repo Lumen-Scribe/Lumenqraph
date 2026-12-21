@@ -130,6 +130,11 @@ jobs:
   # DDL (non-concurrent index builds, constraints without NOT VALID, column
   # rewrites, …) can't reach `main` unreviewed. Intentional cases opt out with
   # a `-- squawk-ignore <rule>` comment. See docs/MIGRATIONS.md.
+  #
+  # Issues #996/#998: `require-timeout-settings` and `prefer-concurrent-index`
+  # are enabled in .squawk.toml, so new migrations must set lock_timeout /
+  # statement_timeout and build indexes CONCURRENTLY. Historic exceptions are
+  # documented in docs/UPGRADING.md.
   migration-lint:
     name: Migration Lock-Safety Lint
     runs-on: ubuntu-latest

@@ -150,6 +150,130 @@ fn next_retry_delay(current: Duration) -> Duration {
     current.saturating_mul(2).min(MAX_RETRY_DELAY)
 }
 
+/// Default `lock_timeout` applied to the migration connection.
+pub const DEFAULT_MIGRATION_LOCK_TIMEOUT: &str = "5s";
+/// Default `statement_timeout` applied to the migration connection.
+pub const DEFAULT_MIGRATION_STATEMENT_TIMEOUT: &str = "60s";
+
+/// Timeouts applied to the migration connection before any migration runs.
+///
+/// A migration that cannot take its locks within `lock_timeout` fails fast
+/// instead of queueing behind a long transaction and stalling traffic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationTimeouts {
+    /// Postgres duration string, e.g. `5s`, `500ms`, `1min`.
+    pub lock_timeout: String,
+    /// Postgres duration string, e.g. `60s`, `1min`.
+    pub statement_timeout: String,
+}
+
+impl Default for MigrationTimeouts {
+    fn default() -> Self {
+        Self {
+            lock_timeout: DEFAULT_MIGRATION_LOCK_TIMEOUT.to_string(),
+            statement_timeout: DEFAULT_MIGRATION_STATEMENT_TIMEOUT.to_string(),
+        }
+    }
+}
+
+impl MigrationTimeouts {
+    /// Read `MIGRATION_LOCK_TIMEOUT` and `MIGRATION_STATEMENT_TIMEOUT` from the
+    /// environment, falling back to the defaults when unset or empty.
+    pub fn from_env() -> anyhow::Result<Self> {
+        let lock_timeout = env_duration("MIGRATION_LOCK_TIMEOUT", DEFAULT_MIGRATION_LOCK_TIMEOUT)?;
+        let statement_timeout = env_duration(
+            "MIGRATION_STATEMENT_TIMEOUT",
+            DEFAULT_MIGRATION_STATEMENT_TIMEOUT,
+        )?;
+        Ok(Self {
+            lock_timeout,
+            statement_timeout,
+        })
+    }
+}
+
+/// Read a Postgres duration string from `var`, validating it, or return
+/// `default` when the variable is unset or empty.
+fn env_duration(var: &str, default: &str) -> anyhow::Result<String> {
+    match std::env::var(var) {
+        Ok(value) if value.trim().is_empty() => Ok(default.to_string()),
+        Ok(value) => {
+            let value = value.trim().to_string();
+            validate_pg_duration(var, &value)?;
+            Ok(value)
+        }
+        Err(std::env::VarError::NotPresent) => Ok(default.to_string()),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(anyhow!("{var} must be valid UTF-8"))
+        }
+    }
+}
+
+/// Accept the Postgres duration forms we document: a positive integer
+/// followed by a unit (`us`, `ms`, `s`, `min`, `h`, `d`), or `0`.
+fn validate_pg_duration(var: &str, value: &str) -> anyhow::Result<()> {
+    const UNITS: [&str; 6] = ["us", "ms", "s", "min", "h", "d"];
+    let lower = value.to_ascii_lowercase();
+    if lower == "0" {
+        return Ok(());
+    }
+    let digits_len = lower
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if digits_len == 0 {
+        return Err(anyhow!(
+            "{var} must be a Postgres duration such as `5s`, `500ms` or `1min`, got {value:?}"
+        ));
+    }
+    let unit = &lower[digits_len..];
+    if !UNITS.contains(&unit) {
+        return Err(anyhow!(
+            "{var} must be a Postgres duration such as `5s`, `500ms` or `1min`, got {value:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Apply the migration timeouts to `conn`.
+///
+/// `SET` is session-local, so this overrides the `statement_timeout = '15s'`
+/// installed by [`pool_options`]'s `after_connect` hook on this connection.
+pub async fn apply_migration_timeouts(
+    conn: &mut sqlx::PgConnection,
+    timeouts: &MigrationTimeouts,
+) -> anyhow::Result<()> {
+    // Values are validated by `MigrationTimeouts::from_env`, but quote them
+    // anyway so a hand-built struct can never inject SQL.
+    let lock = timeouts.lock_timeout.replace('\'', "''");
+    let statement = timeouts.statement_timeout.replace('\'', "''");
+    conn.execute(format!("SET lock_timeout = '{lock}'").as_str())
+        .await
+        .map_err(|e| anyhow!("failed to set lock_timeout to {lock:?}: {e}"))?;
+    conn.execute(format!("SET statement_timeout = '{statement}'").as_str())
+        .await
+        .map_err(|e| anyhow!("failed to set statement_timeout to {statement:?}: {e}"))?;
+    Ok(())
+}
+
+/// Run `migrator` on a dedicated connection with the migration timeouts
+/// applied first. Both the indexer's `migrate` subcommand and its startup
+/// migration path should go through this.
+pub async fn run_migrations_with_timeouts(
+    pool: &sqlx::PgPool,
+    migrator: &sqlx::migrate::Migrator,
+    timeouts: &MigrationTimeouts,
+) -> anyhow::Result<()> {
+    let mut conn = pool.acquire().await?;
+    apply_migration_timeouts(&mut conn, timeouts).await?;
+    migrator
+        .run_direct(&mut *conn)
+        .await
+        .map_err(|e| anyhow!("migration failed: {e}"))?;
+    Ok(())
+}
+=======
+
 /// Connect with bounded exponential backoff so startup tolerates a database
 /// becoming ready after the service process (common in compose deployments).
 ///
@@ -298,6 +422,115 @@ mod tests {
 
     fn test_url() -> String {
         std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL")
+    }
+
+    /// #997: the migration connection gets the configured timeouts, overriding
+    /// the pool's default `statement_timeout = '15s'`.
+    #[tokio::test]
+    #[ignore]
+    async fn migration_connection_applies_timeouts() {
+        let pool = connect_with_retry(&test_url(), &DbConfig::default())
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let timeouts = MigrationTimeouts {
+            lock_timeout: "2s".to_string(),
+            statement_timeout: "45s".to_string(),
+        };
+        apply_migration_timeouts(&mut conn, &timeouts).await.unwrap();
+
+        let lock: String = sqlx::query_scalar("SHOW lock_timeout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        let statement: String = sqlx::query_scalar("SHOW statement_timeout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(lock, "2s");
+        assert_eq!(statement, "45s");
+    }
+
+    /// #997: a migration blocked by a conflicting lock fails fast with a
+    /// lock_timeout error instead of hanging.
+    #[tokio::test]
+    #[ignore]
+    async fn blocked_migration_fails_fast_with_lock_timeout() {
+        let pool = connect_with_retry(&test_url(), &DbConfig::default())
+            .await
+            .unwrap();
+        let table = format!("lock_timeout_probe_{}", std::process::id());
+        sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(&format!("CREATE TABLE {table} (id INT PRIMARY KEY)"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Hold an ACCESS EXCLUSIVE lock on the table in an open transaction.
+        let mut blocker = pool.acquire().await.unwrap();
+        sqlx::query("BEGIN").execute(&mut *blocker).await.unwrap();
+        sqlx::query(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        let timeouts = MigrationTimeouts {
+            lock_timeout: "500ms".to_string(),
+            statement_timeout: "30s".to_string(),
+        };
+        apply_migration_timeouts(&mut conn, &timeouts).await.unwrap();
+
+        let start = Instant::now();
+        let err = sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN extra INT"))
+            .execute(&mut *conn)
+            .await
+            .expect_err("ALTER TABLE should be blocked by the held lock");
+        let elapsed = start.elapsed();
+
+        let msg = err.to_string();
+        assert!(
+            msg.contains("lock timeout") || msg.contains("canceling statement"),
+            "expected a lock_timeout error, got: {msg}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "migration should fail fast, took {elapsed:?}"
+        );
+
+        sqlx::query("ROLLBACK").execute(&mut *blocker).await.unwrap();
+        drop(blocker);
+        sqlx::query(&format!("DROP TABLE IF EXISTS {table}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn migration_timeout_defaults_are_used_when_env_is_unset() {
+        // `from_env` reads process env; assert the defaults directly so the
+        // test is independent of the ambient environment.
+        let defaults = MigrationTimeouts::default();
+        assert_eq!(defaults.lock_timeout, "5s");
+        assert_eq!(defaults.statement_timeout, "60s");
+    }
+
+    #[test]
+    fn migration_timeout_validation_accepts_postgres_durations() {
+        for ok in ["5s", "500ms", "1min", "2h", "100us", "1d", "0"] {
+            assert!(validate_pg_duration("MIGRATION_LOCK_TIMEOUT", ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "abc", "5", "5x", "-1s", "5 s", "1.5s"] {
+            let err = validate_pg_duration("MIGRATION_LOCK_TIMEOUT", bad)
+                .expect_err("should reject");
+            assert!(
+                err.to_string().contains("MIGRATION_LOCK_TIMEOUT"),
+                "error should name the variable: {err}"
+            );
+        }
     }
 
     /// #648: every pooled connection runs in UTC, whatever the server default.

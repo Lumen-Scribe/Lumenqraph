@@ -211,7 +211,18 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_events_example;
 
 ### Bounding lock waits during an upgrade
 
-Even a brief `ACCESS EXCLUSIVE` lock queues behind long-running queries, and every later query queues behind *it*. Before an upgrade on a busy instance, cap how long DDL may wait for a lock, so a blocked migration fails fast and can be retried, instead of stalling ingestion:
+Even a brief `ACCESS EXCLUSIVE` lock queues behind long-running queries, and every later query queues behind *it*. The migration runner therefore sets both timeouts on the session that applies migrations, so a blocked migration fails fast and can be retried instead of stalling ingestion:
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `MIGRATION_LOCK_TIMEOUT` | `5s` | `lock_timeout`: how long a migration statement waits for a lock before failing |
+| `MIGRATION_STATEMENT_TIMEOUT` | `60s` | `statement_timeout`: upper bound on any single migration statement |
+
+Both accept Postgres duration syntax (for example `500ms`, `5s`, `2min`). Raise them for a migration you know is slow (a large backfill or index build), and lower them on a busy instance where you would rather fail and retry than queue. The values are applied by `lumenqraph-indexer migrate` (and `make migrate`), which is the supported way to migrate; `scripts/setup_db.sh` does not set them.
+
+The squawk lint also enforces this: `require-timeout-settings` is enabled in `.squawk.toml`, so a migration that does not set a lock timeout (or is not covered by the runner's session settings) is flagged, and new index migrations must use `CONCURRENTLY`.
+
+As an optional extra safeguard, you can also cap lock waits at the role level before starting the new indexer, which covers any DDL run outside the migration runner:
 
 ```sql
 ALTER ROLE lumenqraph SET lock_timeout = '5s';   -- before starting the new indexer

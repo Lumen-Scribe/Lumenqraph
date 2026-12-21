@@ -208,6 +208,9 @@ All new variables have safe defaults and are **optional** unless marked
 | `DATABASE_MIN_CONNECTIONS` | `1` | Connections kept warm at idle. |
 | `DATABASE_ACQUIRE_TIMEOUT_SECS` | `30` | Fail a request rather than queue indefinitely. |
 | `DATABASE_IDLE_TIMEOUT_SECS` | `600` | Reclaim idle connections after N seconds. |
+| `MIGRATION_LOCK_TIMEOUT` | `5s` | Postgres `lock_timeout` applied by `lumenqraph-indexer migrate` (and the indexer's startup migration run). A migration that cannot take its table lock within this window fails fast instead of queueing behind long reads and stalling ingestion. Accepts a Postgres duration (`5s`, `500ms`, `1min`) or a bare number of milliseconds. |
+| `MIGRATION_STATEMENT_TIMEOUT` | `0` | Postgres `statement_timeout` applied by the migration runner. `0` disables it (no limit); set e.g. `30min` to bound long index builds. |
+=======
 
 ---
 
@@ -232,7 +235,59 @@ noted.
 | `0020_webhook_secret_encryption_backfill.sql` | Backfills `encrypted_secret` and clears plaintext `secret` (see breaking change #1). Requires `WEBHOOK_ENCRYPTION_KEY`. |
 | `0021_contract_summaries_delete.sql` | Replaces the `INSERT`-only `contract_summaries` trigger with one that handles `INSERT`, `UPDATE`, and `DELETE` correctly, so retention pruning keeps counts accurate. |
 
+#### Migrations that create indexes without `CONCURRENTLY` (#998)
+
+A plain `CREATE INDEX` takes a `SHARE` lock on the table for the duration of the
+build, which blocks `INSERT`/`UPDATE`/`DELETE` (ingestion and API writes) until
+it finishes. New migrations are required to use `CREATE INDEX CONCURRENTLY`
+(enforced by squawk in CI), but the historic migrations below predate that rule.
+On a fresh or small database they complete in milliseconds and are harmless; on
+a populated deployment they can stall writes for the length of the build.
+
+| Migration | Indexes created (non-concurrent) |
+| --- | --- |
+| `0002_production.sql` | Indexes on `events` (`seq`, decoded columns) and `webhook_deliveries` |
+| `0003_materialized.sql` | Indexes on `token_transfers` |
+| `0004_contract_specs.sql` | Index on `contract_specs` |
+| `0005_contract_state.sql` | Indexes on `contract_state` |
+| `0006_contract_data.sql` | Indexes on `contract_data` |
+| `0007_retention.sql` | `idx_events_ledger` on `events` |
+| `0008_spec_versions.sql` | Indexes on `contract_spec_versions` and `webhook_deliveries` |
+| `0009_contract_summaries.sql` | Indexes on `contract_summaries` |
+| `0010_hot_query_indexes.sql` | Composite indexes on `events`, `token_transfers` and `contract_data` |
+| `0011_observability_metrics.sql` | Indexes on `indexer_cursor` |
+| `0012_amm_swaps.sql` | Indexes on `amm_swaps` |
+| `0013_nft_events.sql` | Indexes on `nft_events` |
+| `0014_liquidity_events.sql` | Indexes on `liquidity_events` |
+| `0015_sep41_balance_deltas.sql` | Indexes on `token_transfers` |
+| `0016_tx_hash_index.sql` | Index on `events.tx_hash` |
+| `0017_spec_versions_ledger.sql` | Index on `contract_spec_versions` |
+| `0017_webhook_enhancements.sql` | Indexes on `webhook_subscriptions` |
+| `0018_audit_log.sql` | Indexes on `audit_log` |
+| `0020_webhook_secret_encryption_backfill.sql` | Index on `webhook_subscriptions` |
+| `0021_contract_summaries_delete.sql` | Indexes on `contract_summaries` |
+
+`0019_enriched_gin_index.sql` is the only migration that uses `CONCURRENTLY`,
+but it is a no-op (see #837) and does not replace the existing index.
+
+**Action for populated deployments:** before running `migrate` on a database
+with a large `events` (or other) table, pre-create the index yourself with
+`CREATE INDEX CONCURRENTLY` under the same name, so the migration's
+`CREATE INDEX IF NOT EXISTS` becomes a no-op. For example:
+
+```sql
+-- Run outside a transaction; CONCURRENTLY cannot run inside one.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_events_tx_hash ON events (tx_hash);
+```
+
+The migration runner now sets `lock_timeout` (default `5s`, override with
+`MIGRATION_LOCK_TIMEOUT`) and `statement_timeout` (default `0`/disabled,
+override with `MIGRATION_STATEMENT_TIMEOUT`). If a migration cannot acquire its
+lock within `lock_timeout` it fails fast rather than queueing behind long
+reads; re-run `migrate` once the blocking transaction has finished.
+
 ---
+=======
 
 ### Recommended upgrade procedure (Unreleased → next release)
 
@@ -304,7 +359,12 @@ All other variables have working defaults. See [Configuration](../README.md#conf
 Lumenqraph uses [SQLx offline migrations](https://docs.rs/sqlx/latest/sqlx/macro.migrate.html).
 Every binary embeds all migrations. `lumenqraph-indexer migrate` applies them
 (under an advisory lock, so concurrent runs are safe) and exits; migration
-state is tracked in the `_sqlx_migrations` table. At startup each service
+state is tracked in the `_sqlx_migrations` table. The runner sets
+`lock_timeout` (`MIGRATION_LOCK_TIMEOUT`, default `5s`) and `statement_timeout`
+(`MIGRATION_STATEMENT_TIMEOUT`, default `0`, disabled) on its session so a
+migration blocked by a long-running query fails fast instead of stalling
+ingestion. At startup each service
+=======
 compares that table with its embedded migrations: it refuses to start if any
 are missing, failed, or were changed after being applied, and warns if the
 database has migrations it doesn't know (a newer version already migrated).

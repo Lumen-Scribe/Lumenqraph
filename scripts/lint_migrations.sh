@@ -8,8 +8,16 @@
 #   scripts/lint_migrations.sh -- <file>...    # explicit files
 #
 # Only new or changed migrations are linted by default: already-released
-# migrations can't be edited (sqlx checksums them), so the known-unsafe ones
-# (0010, 0016, 0019, 0022) are documented in docs/MIGRATIONS.md instead.
+# migrations can't be edited (sqlx checksums them), so the historic exceptions
+# are exempt from the timeout and concurrent-index rules and are documented in
+# docs/MIGRATIONS.md instead. Those exceptions are:
+#   - 0010, 0016, 0019, 0022 (known-unsafe DDL), and
+#   - every released migration that runs a plain CREATE INDEX without
+#     CONCURRENTLY (27 files; only 0019 uses CONCURRENTLY, and it is a no-op).
+# New or changed migrations must satisfy the enabled rules in .squawk.toml,
+# including require-timeout-settings and prefer-concurrent-index-creation.
+# `--all` lints the whole history and is expected to report those exceptions.
+=======
 #
 # sqlx runs each migration inside a transaction unless the file starts with
 # `-- no-transaction`, so files are linted in two groups: transactional files

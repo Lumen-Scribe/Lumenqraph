@@ -87,10 +87,9 @@ impl Config {
         Self::from_lookup(|k| std::env::var(k).ok())
     }
 
-    /// Build a `Config` from an arbitrary variable lookup function.
-    ///
-    /// `from_env` is a thin wrapper around this; tests pass an in-memory map so
-    /// they never mutate the process environment.
+    /// Build a `Config` from an arbitrary environment lookup. `from_env` is a
+    /// thin wrapper over this; tests pass a closure over a map so they never
+    /// mutate the process environment.
     pub fn from_lookup<F>(lookup: F) -> anyhow::Result<Self>
     where
         F: Fn(&str) -> Option<String>,
@@ -236,7 +235,7 @@ mod tests {
     fn lookup_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         move |k: &str| map.get(k).cloned()
     }
@@ -244,14 +243,27 @@ mod tests {
     #[test]
     fn from_env_fails_fast_without_encryption_key() {
         // DATABASE_URL is present (required) but WEBHOOK_ENCRYPTION_KEY is
-        // absent — Config::from_lookup() must return an error.
+        // absent — Config::from_lookup() must return an error naming the var.
         let lookup = lookup_from(&[("DATABASE_URL", "postgres://localhost/db")]);
         let err = Config::from_lookup(lookup).unwrap_err();
-        // The error must mention WEBHOOK_ENCRYPTION_KEY.
         assert!(
             err.to_string().contains("WEBHOOK_ENCRYPTION_KEY"),
             "error should mention the missing var: {err}"
         );
+    }
+
+    #[test]
+    fn from_lookup_uses_defaults_and_overrides() {
+        let lookup = lookup_from(&[
+            ("DATABASE_URL", "postgres://localhost/db"),
+            ("WEBHOOK_ENCRYPTION_KEY", "9f3a6c1e0b7d4a2f8e5c91b3d6a04f7e2c8b5d1a9e6f3c0b7a4d2e8f1c5b9a36"),
+            ("WEBHOOK_TICK_SECS", "7"),
+        ]);
+        let cfg = Config::from_lookup(lookup).unwrap();
+        assert_eq!(cfg.database_url, "postgres://localhost/db");
+        assert_eq!(cfg.tick_secs, 7);
+        assert_eq!(cfg.batch_size, 100);
+        assert_eq!(cfg.metrics_bind_addr, crate::metrics::DEFAULT_METRICS_BIND_ADDR);
     }
 
     #[test]
@@ -286,7 +298,7 @@ mod tests {
     fn parse_rejects_garbage_and_names_the_variable() {
         let key = "LUMENQRAPH_WEBHOOKS_TEST_PARSE";
         let lookup = lookup_from(&[(key, "6x")]);
-        let err = parse::<i32>(&lookup, key, 6).unwrap_err().to_string();
+        let err = parse::<_, i32>(&lookup, key, 6).unwrap_err().to_string();
         assert!(err.contains(key), "error should name the variable: {err}");
     }
 
@@ -294,7 +306,7 @@ mod tests {
     fn parse_uses_default_when_unset() {
         let key = "LUMENQRAPH_WEBHOOKS_TEST_UNSET";
         let lookup = lookup_from(&[]);
-        assert_eq!(parse::<u64>(&lookup, key, 3).unwrap(), 3);
+        assert_eq!(parse::<_, u64>(&lookup, key, 3).unwrap(), 3);
     }
 
     #[test]

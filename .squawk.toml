@@ -16,8 +16,13 @@ excluded_rules = [
     # Most migrations use IF [NOT] EXISTS already; requiring it everywhere is a
     # style choice, not a locking concern.
     "prefer-robust-stmts",
-    # Alias that also excludes require-lock-timeout and
-    # require-statement-timeout. Timeouts are set by the operator at migrate
-    # time (see docs/MIGRATIONS.md) rather than repeated in every file.
-    "require-timeout-settings",
 ]
+
+# require-timeout-settings is active: every migration must set a lock_timeout
+# and statement_timeout. The migration runner also sets these (see
+# docs/MIGRATIONS.md), but the rule keeps individual files honest.
+#
+# prefer-concurrent-index is active: new CREATE INDEX statements must use
+# CONCURRENTLY so they don't block writes on large tables. Historic exceptions
+# are handled by the changed-files-only lint script (scripts/lint_migrations.sh)
+# and are listed in docs/UPGRADING.md.

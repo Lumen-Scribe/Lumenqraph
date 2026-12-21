@@ -121,23 +121,32 @@ pub struct ApiConfig {
 
 impl ApiConfig {
     pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Pure configuration parser: every value comes from `lookup`, so tests can
+    /// supply a map instead of mutating the process environment (#995).
+    pub fn from_lookup<F>(lookup: F) -> anyhow::Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         // MAX_REQUEST_BODY_BYTES is the canonical name (#212); API_MAX_BODY_BYTES
         // is kept as a fallback alias for backward compatibility.
-        let max_body_bytes = if is_set("MAX_REQUEST_BODY_BYTES") {
-            env_parse("MAX_REQUEST_BODY_BYTES", 65536u64)?
+        let max_body_bytes = if is_set(&lookup, "MAX_REQUEST_BODY_BYTES") {
+            env_parse(&lookup, "MAX_REQUEST_BODY_BYTES", 65536u64)?
         } else {
-            env_parse("API_MAX_BODY_BYTES", 65536u64)?
+            env_parse(&lookup, "API_MAX_BODY_BYTES", 65536u64)?
         };
 
         let webhook_encryption_key =
-            webhook_encryption_key_from_value(std::env::var("WEBHOOK_ENCRYPTION_KEY").ok())?;
+            webhook_encryption_key_from_value(lookup("WEBHOOK_ENCRYPTION_KEY"))?;
 
         // Reject bad origins at startup, naming the entry, rather than letting
         // CORS silently never match a browser's Origin header (#581).
-        let cors_allowed_origins = env_string("CORS_ALLOWED_ORIGINS", "");
+        let cors_allowed_origins = env_string(&lookup, "CORS_ALLOWED_ORIGINS", "");
         parse_cors_origins(&cors_allowed_origins)?;
 
-        let rpc_url_env = std::env::var("RPC_URL").ok();
+        let rpc_url_env = lookup("RPC_URL");
         let rpc_urls = crate::rpc::parse_rpc_urls(rpc_url_env.as_deref());
         if rpc_urls.is_empty() {
             return Err(anyhow::anyhow!(
@@ -146,99 +155,165 @@ impl ApiConfig {
         }
         let rpc_url = rpc_urls[0].clone();
         let rpc_headers =
-            crate::rpc::parse_rpc_headers(&std::env::var("RPC_HEADERS").unwrap_or_default())?;
+            crate::rpc::parse_rpc_headers(&lookup("RPC_HEADERS").unwrap_or_default())?;
 
         let proxy_defaults = ProxyConfig::default();
 
         Ok(Self {
-            database_url: std::env::var("DATABASE_URL").context("missing DATABASE_URL")?,
+            database_url: lookup("DATABASE_URL").context("missing DATABASE_URL")?,
             db: DbConfig {
-                max_connections: env_range("DATABASE_MAX_CONNECTIONS", 10, 1, 10_000)?,
-                min_connections: env_range("DATABASE_MIN_CONNECTIONS", 1, 0, 10_000)?,
-                acquire_timeout_secs: env_range("DATABASE_ACQUIRE_TIMEOUT_SECS", 30, 1, 86_400)?,
-                idle_timeout_secs: env_range("DATABASE_IDLE_TIMEOUT_SECS", 600, 1, 86_400)?,
-                connect_retries: env_range("DATABASE_CONNECT_RETRIES", 30, 0, 10_000)?,
+                max_connections: env_range(&lookup, "DATABASE_MAX_CONNECTIONS", 10, 1, 10_000)?,
+                min_connections: env_range(&lookup, "DATABASE_MIN_CONNECTIONS", 1, 0, 10_000)?,
+                acquire_timeout_secs: env_range(
+                    &lookup,
+                    "DATABASE_ACQUIRE_TIMEOUT_SECS",
+                    30,
+                    1,
+                    86_400,
+                )?,
+                idle_timeout_secs: env_range(
+                    &lookup,
+                    "DATABASE_IDLE_TIMEOUT_SECS",
+                    600,
+                    1,
+                    86_400,
+                )?,
+                connect_retries: env_range(&lookup, "DATABASE_CONNECT_RETRIES", 30, 0, 10_000)?,
             },
-            bind_addr: env_string("API_BIND_ADDR", "0.0.0.0:8080"),
+            bind_addr: env_string(&lookup, "API_BIND_ADDR", "0.0.0.0:8080"),
             rpc_url: rpc_url.clone(),
             rpc_urls,
             rpc_headers,
-            rpc_timeout_secs: env_range("RPC_TIMEOUT_SECS", 30, 1, 3_600)?,
-            request_timeout_secs: env_range("API_REQUEST_TIMEOUT_SECS", 60, 1, 3_600)?,
-            shutdown_timeout_secs: env_range("API_SHUTDOWN_TIMEOUT_SECS", 30, 1, 3_600)?,
+            rpc_timeout_secs: env_range(&lookup, "RPC_TIMEOUT_SECS", 30, 1, 3_600)?,
+            request_timeout_secs: env_range(&lookup, "API_REQUEST_TIMEOUT_SECS", 60, 1, 3_600)?,
+            shutdown_timeout_secs: env_range(
+                &lookup,
+                "API_SHUTDOWN_TIMEOUT_SECS",
+                30,
+                1,
+                3_600,
+            )?,
             max_body_bytes,
             cors_allowed_origins,
-            explorer_dir: env_string("EXPLORER_DIR", "explorer"),
+            explorer_dir: env_string(&lookup, "EXPLORER_DIR", "explorer"),
 
-            require_auth: env_bool("REQUIRE_API_KEY", false)?,
-            anon_rate_limit: env_range("ANON_RATE_LIMIT_PER_MIN", 60, 0, 1_000_000)?,
+            require_auth: env_bool(&lookup, "REQUIRE_API_KEY", false)?,
+            anon_rate_limit: env_range(&lookup, "ANON_RATE_LIMIT_PER_MIN", 60, 0, 1_000_000)?,
             rate_limit: RateLimitSettings::parse(
-                &env_string("RATE_LIMIT_BACKEND", "memory"),
-                std::env::var("REDIS_URL").ok().as_deref(),
-                &env_string("RATE_LIMIT_FAIL_MODE", "open"),
+                &env_string(&lookup, "RATE_LIMIT_BACKEND", "memory"),
+                lookup("REDIS_URL").as_deref(),
+                &env_string(&lookup, "RATE_LIMIT_FAIL_MODE", "open"),
             )?,
-            rpc_require_auth: env_bool("RPC_REQUIRE_API_KEY", false)?,
-            rpc_anon_rate_limit: env_range("RPC_ROUTE_RATE_LIMIT_PER_MIN", 10, 0, 1_000_000)?,
-            metrics_require_auth: env_bool("METRICS_REQUIRE_API_KEY", false)?,
-            max_concurrent_per_ip: env_range("MAX_CONCURRENT_PER_IP", 100, 1, 100_000)?,
+            rpc_require_auth: env_bool(&lookup, "RPC_REQUIRE_API_KEY", false)?,
+            rpc_anon_rate_limit: env_range(
+                &lookup,
+                "RPC_ROUTE_RATE_LIMIT_PER_MIN",
+                10,
+                0,
+                1_000_000,
+            )?,
+            metrics_require_auth: env_bool(&lookup, "METRICS_REQUIRE_API_KEY", false)?,
+            max_concurrent_per_ip: env_range(&lookup, "MAX_CONCURRENT_PER_IP", 100, 1, 100_000)?,
 
-            call_cache_max_entries: env_range("CALL_CACHE_MAX_ENTRIES", 1000, 1, 10_000_000)?,
-            call_cache_ttl_secs: env_range("CALL_CACHE_TTL_SECS", 5, 1, 86_400)?,
-            read_max_request_size: env_range("READ_MAX_REQUEST_SIZE", 256 * 1024, 1, 64 * 1024 * 1024)?,
-            read_max_args_size: env_range("READ_MAX_ARGS_SIZE", 128 * 1024, 1, 64 * 1024 * 1024)?,
+            call_cache_max_entries: env_range(
+                &lookup,
+                "CALL_CACHE_MAX_ENTRIES",
+                1000,
+                1,
+                10_000_000,
+            )?,
+            call_cache_ttl_secs: env_range(&lookup, "CALL_CACHE_TTL_SECS", 5, 1, 86_400)?,
+            read_max_request_size: env_range(
+                &lookup,
+                "READ_MAX_REQUEST_SIZE",
+                256 * 1024,
+                1,
+                64 * 1024 * 1024,
+            )?,
+            read_max_args_size: env_range(
+                &lookup,
+                "READ_MAX_ARGS_SIZE",
+                128 * 1024,
+                1,
+                64 * 1024 * 1024,
+            )?,
 
-            readyz_lag_threshold: env_range("READYZ_LAG_THRESHOLD", 100, 0, 10_000_000)?,
-            readyz_max_age_secs: env_range("READYZ_MAX_AGE_SECS", 120, 1, 86_400)?,
-            health_max_lag_ledgers: env_range("HEALTH_MAX_LAG_LEDGERS", 100, 0, 10_000_000)?,
-            health_max_stale_secs: env_range("HEALTH_MAX_STALE_SECS", 120, 1, 86_400)?,
-            readyz_require_fresh_index: env_bool("READYZ_REQUIRE_FRESH_INDEX", false)?,
+            readyz_lag_threshold: env_range(&lookup, "READYZ_LAG_THRESHOLD", 100, 0, 10_000_000)?,
+            readyz_max_age_secs: env_range(&lookup, "READYZ_MAX_AGE_SECS", 120, 1, 86_400)?,
+            health_max_lag_ledgers: env_range(
+                &lookup,
+                "HEALTH_MAX_LAG_LEDGERS",
+                100,
+                0,
+                10_000_000,
+            )?,
+            health_max_stale_secs: env_range(&lookup, "HEALTH_MAX_STALE_SECS", 120, 1, 86_400)?,
+            readyz_require_fresh_index: env_bool(&lookup, "READYZ_REQUIRE_FRESH_INDEX", false)?,
 
-            api_key_cache_capacity: env_range("API_KEY_CACHE_CAPACITY", 2000, 1, 10_000_000)?,
-            api_key_cache_ttl_secs: env_range("API_KEY_CACHE_TTL_SECS", 30, 1, 86_400)?,
-            api_key_cache_neg_ttl_secs: env_range("API_KEY_CACHE_NEG_TTL_SECS", 5, 1, 86_400)?,
+            api_key_cache_capacity: env_range(
+                &lookup,
+                "API_KEY_CACHE_CAPACITY",
+                2000,
+                1,
+                10_000_000,
+            )?,
+            api_key_cache_ttl_secs: env_range(&lookup, "API_KEY_CACHE_TTL_SECS", 30, 1, 86_400)?,
+            api_key_cache_neg_ttl_secs: env_range(
+                &lookup,
+                "API_KEY_CACHE_NEG_TTL_SECS",
+                5,
+                1,
+                86_400,
+            )?,
 
             graphql: GraphqlConfig {
-                max_depth: env_range("GRAPHQL_MAX_DEPTH", 12, 1, 100)?,
-                max_complexity: env_range("GRAPHQL_MAX_COMPLEXITY", 1000, 1, 1_000_000)?,
-                introspection_enabled: env_bool("GRAPHQL_INTROSPECTION_ENABLED", false)?,
+                max_depth: env_range(&lookup, "GRAPHQL_MAX_DEPTH", 12, 1, 100)?,
+                max_complexity: env_range(&lookup, "GRAPHQL_MAX_COMPLEXITY", 1000, 1, 1_000_000)?,
+                introspection_enabled: env_bool(&lookup, "GRAPHQL_INTROSPECTION_ENABLED", false)?,
             },
 
             webhook_encryption_key,
             webhook_delivery_retention_days: env_range(
+                &lookup,
                 "WEBHOOK_DELIVERY_RETENTION_DAYS",
                 14i64,
                 0,
                 3_650,
             )?,
-            admin_token: std::env::var("ADMIN_TOKEN").ok().filter(|t| !t.is_empty()),
+            admin_token: lookup("ADMIN_TOKEN").filter(|t| !t.is_empty()),
 
-            mounts: crate::routes::proxy::parse_mounts(&env_string("INSTANCE_MOUNTS", "")),
+            mounts: crate::routes::proxy::parse_mounts(&env_string(&lookup, "INSTANCE_MOUNTS", "")),
             proxy: ProxyConfig {
                 connect_timeout_secs: env_range(
+                    &lookup,
                     "PROXY_CONNECT_TIMEOUT_SECS",
                     proxy_defaults.connect_timeout_secs,
                     1,
                     3_600,
                 )?,
                 timeout_secs: env_range(
+                    &lookup,
                     "PROXY_TIMEOUT_SECS",
                     proxy_defaults.timeout_secs,
                     1,
                     3_600,
                 )?,
                 pool_max_idle_per_host: env_range(
+                    &lookup,
                     "PROXY_POOL_MAX_IDLE_PER_HOST",
                     proxy_defaults.pool_max_idle_per_host,
                     1,
                     10_000,
                 )?,
                 max_response_bytes: env_range(
+                    &lookup,
                     "PROXY_MAX_RESPONSE_BYTES",
                     proxy_defaults.max_response_bytes,
                     1,
                     1024 * 1024 * 1024,
                 )?,
                 rate_limit_per_min: env_range(
+                    &lookup,
                     "PROXY_RATE_LIMIT_PER_MIN",
                     proxy_defaults.rate_limit_per_min,
                     0,
@@ -441,27 +516,28 @@ fn redact_url(url: &str) -> String {
 }
 
 */
-fn is_set(key: &str) -> bool {
-    std::env::var(key)
+fn is_set<F: Fn(&str) -> Option<String>>(lookup: &F, key: &str) -> bool {
+    lookup(key)
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false)
 }
 
-fn env_string(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
+fn env_string<F: Fn(&str) -> Option<String>>(lookup: &F, key: &str, default: &str) -> String {
+    lookup(key)
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| default.to_string())
 }
 
 /// Parse `key`, or return `default` when unset/empty. A present but
 /// unparseable value is an error naming the variable.
-fn env_parse<T: FromStr>(key: &str, default: T) -> anyhow::Result<T>
+fn env_parse<F, T>(lookup: &F, key: &str, default: T) -> anyhow::Result<T>
 where
+    F: Fn(&str) -> Option<String>,
+    T: FromStr,
     T::Err: fmt::Display,
 {
-    match std::env::var(key) {
-        Ok(v) if !v.trim().is_empty() => v
+    match lookup(key) {
+        Some(v) if !v.trim().is_empty() => v
             .trim()
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid {key}={v:?}: {e}")),
@@ -518,8 +594,12 @@ fn parse_cors_origin(entry: &str) -> anyhow::Result<String> {
 
 /// Like `env_parse`, but rejects zero (used for sizes that must be non-empty).
 #[allow(dead_code)]
-fn env_positive(key: &str, default: usize) -> anyhow::Result<usize> {
-    let value: usize = env_parse(key, default)?;
+fn env_positive<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    key: &str,
+    default: usize,
+) -> anyhow::Result<usize> {
+    let value: usize = env_parse(lookup, key, default)?;
     anyhow::ensure!(value > 0, "invalid {key}=0: must be at least 1");
     Ok(value)
 }
@@ -527,12 +607,13 @@ fn env_positive(key: &str, default: usize) -> anyhow::Result<usize> {
 /// Parse `key` as a number in the inclusive range `[min, max]`, or return
 /// `default` when unset/empty. Out-of-range values are a startup error naming
 /// the variable and the accepted range (#881).
-fn env_range<T>(key: &str, default: T, min: T, max: T) -> anyhow::Result<T>
+fn env_range<F, T>(lookup: &F, key: &str, default: T, min: T, max: T) -> anyhow::Result<T>
 where
+    F: Fn(&str) -> Option<String>,
     T: FromStr + PartialOrd + fmt::Display + Copy,
     T::Err: fmt::Display,
 {
-    let value: T = env_parse(key, default)?;
+    let value: T = env_parse(lookup, key, default)?;
     if value < min || value > max {
         anyhow::bail!(
             "invalid {key}={value}: must be between {min} and {max} (inclusive)"
@@ -543,9 +624,13 @@ where
 
 /// Parse a boolean `key`, or return `default` when unset/empty. Anything other
 /// than `1/true/yes/on` or `0/false/no/off` (case-insensitive) is an error.
-fn env_bool(key: &str, default: bool) -> anyhow::Result<bool> {
-    match std::env::var(key) {
-        Ok(v) if !v.trim().is_empty() => parse_bool(&v)
+fn env_bool<F: Fn(&str) -> Option<String>>(
+    lookup: &F,
+    key: &str,
+    default: bool,
+) -> anyhow::Result<bool> {
+    match lookup(key) {
+        Some(v) if !v.trim().is_empty() => parse_bool(&v)
             .ok_or_else(|| anyhow::anyhow!("invalid {key}={v:?}: expected true/false")),
         _ => Ok(default),
     }
@@ -561,7 +646,21 @@ fn parse_bool(v: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+
+    /// Build a lookup closure over an in-memory map, so tests never touch the
+    /// process environment (#995).
+    fn lookup_from(
+        entries: &[(&str, &str)],
+    ) -> impl Fn(&str) -> Option<String> + use<> {
+        let map: HashMap<String, String> = entries
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |key: &str| map.get(key).cloned()
+    }
 
     #[test]
     fn webhook_encryption_key_rejects_missing_empty_placeholder_and_weak_values() {
@@ -607,17 +706,16 @@ mod tests {
     #[test]
     fn env_parse_rejects_garbage_and_names_the_variable() {
         let key = "LUMENQRAPH_TEST_CONFIG_PARSE";
-        std::env::set_var(key, "6O");
-        let err = env_parse::<i32>(key, 60).unwrap_err().to_string();
-        std::env::remove_var(key);
+        let lookup = lookup_from(&[(key, "6O")]);
+        let err = env_parse::<_, i32>(&lookup, key, 60).unwrap_err().to_string();
         assert!(err.contains(key), "error should name the variable: {err}");
     }
 
     #[test]
     fn env_parse_uses_default_when_unset() {
         let key = "LUMENQRAPH_TEST_CONFIG_UNSET";
-        std::env::remove_var(key);
-        assert_eq!(env_parse::<u64>(key, 42).unwrap(), 42);
+        let lookup = lookup_from(&[]);
+        assert_eq!(env_parse::<_, u64>(&lookup, key, 42).unwrap(), 42);
     }
 
     #[test]
@@ -650,11 +748,10 @@ mod tests {
 
         for (key, min, max, invalid_values) in cases {
             for raw in *invalid_values {
-                std::env::set_var(key, raw);
-                let err = env_range::<i64>(key, *min, *min, *max)
+                let lookup = lookup_from(&[(key, raw)]);
+                let err = env_range::<_, i64>(&lookup, key, *min, *min, *max)
                     .unwrap_err()
                     .to_string();
-                std::env::remove_var(key);
                 assert!(
                     err.contains(key),
                     "{key}={raw}: error should name the variable: {err}"
@@ -670,14 +767,13 @@ mod tests {
     #[test]
     fn env_range_accepts_bounds_and_default() {
         let key = "LUMENQRAPH_TEST_CONFIG_RANGE";
-        std::env::remove_var(key);
-        assert_eq!(env_range::<i64>(key, 5, 1, 10).unwrap(), 5);
+        let unset = lookup_from(&[]);
+        assert_eq!(env_range::<_, i64>(&unset, key, 5, 1, 10).unwrap(), 5);
 
-        std::env::set_var(key, "1");
-        assert_eq!(env_range::<i64>(key, 5, 1, 10).unwrap(), 1);
-        std::env::set_var(key, "10");
-        assert_eq!(env_range::<i64>(key, 5, 1, 10).unwrap(), 10);
-        std::env::remove_var(key);
+        let at_min = lookup_from(&[(key, "1")]);
+        assert_eq!(env_range::<_, i64>(&at_min, key, 5, 1, 10).unwrap(), 1);
+        let at_max = lookup_from(&[(key, "10")]);
+        assert_eq!(env_range::<_, i64>(&at_max, key, 5, 1, 10).unwrap(), 10);
     }
 
     #[test]
