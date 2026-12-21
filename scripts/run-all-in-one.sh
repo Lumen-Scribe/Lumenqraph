@@ -16,7 +16,62 @@
 # testnet pair starts on an internal port, with the public API reverse-proxying
 # it under /testnet (INSTANCE_MOUNTS). One container, one URL, two networks.
 
+# NOTE: `-e` is deliberately NOT set here. This script supervises background
+# children (indexers + APIs) and must keep running while they are alive; with
+# `-e`, any non-zero status from a backgrounded command or a `wait` would abort
+# the whole container. Instead:
+#   * the migration steps below are checked explicitly (`if ! ...; then exit 1`),
+#   * child processes are supervised via `wait -n`, whose status becomes the
+#     container's exit status (see the end of this file).
+# The error behaviour is covered by `--self-test` (see below) and CI.
 set -uo pipefail
+
+# ---- Self-test mode ----------------------------------------------------------
+# `run-all-in-one.sh --self-test` verifies the documented error behaviour: a
+# failing first step (migrations) must abort startup with a non-zero exit and
+# the abort message, without starting any long-running process.
+if [[ "${1:-}" == "--self-test" ]]; then
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "${tmpdir}"' EXIT
+
+  # Stub binaries: `migrate` fails, everything else would hang if reached.
+  cat >"${tmpdir}/lumenqraph-indexer" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "migrate" ]]; then
+  echo "stub: migrate failing on purpose" >&2
+  exit 7
+fi
+echo "stub: indexer should not have been started" >&2
+exit 99
+STUB
+  cat >"${tmpdir}/lumenqraph-api" <<'STUB'
+#!/usr/bin/env bash
+echo "stub: api should not have been started" >&2
+exit 99
+STUB
+  chmod +x "${tmpdir}/lumenqraph-indexer" "${tmpdir}/lumenqraph-api"
+
+  output="$(PATH="${tmpdir}:${PATH}" bash "$0" 2>&1)"
+  status=$?
+
+  if [[ "${status}" -eq 0 ]]; then
+    echo "self-test FAILED: expected non-zero exit when migrations fail, got 0" >&2
+    echo "${output}" >&2
+    exit 1
+  fi
+  if [[ "${output}" != *"migrations FAILED — aborting startup"* ]]; then
+    echo "self-test FAILED: abort message not printed" >&2
+    echo "${output}" >&2
+    exit 1
+  fi
+  if [[ "${output}" == *"should not have been started"* ]]; then
+    echo "self-test FAILED: a service was started despite failed migrations" >&2
+    echo "${output}" >&2
+    exit 1
+  fi
+  echo "self-test OK: failing migration aborts startup (exit ${status})" >&2
+  exit 0
+fi
 
 # Render (and most PaaS) inject the port to listen on as $PORT; the API reads
 # $API_BIND_ADDR. Bridge them, without overriding an explicit setting.

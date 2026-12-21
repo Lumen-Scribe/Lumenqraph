@@ -1164,7 +1164,9 @@ mod tests {
     // ── DB-backed tools/call tests ─────────────────────────────────────────
     //
     // These call list_contracts, query_events, etc. against an isolated test
-    // schema. Marked #[ignore] and run via `make test-db`.
+    // schema. Marked #[ignore = "needs-postgres"] and run via `make test-db`
+    // (or `cargo test -p lumenqraph-mcp -- --ignored` with TEST_DATABASE_URL
+    // set); see docs/ignored-tests.md for the inventory (#1001).
 
     async fn fixture_state() -> State {
         let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
@@ -1203,7 +1205,7 @@ mod tests {
     /// #714: the indexer pins `indexer_cursor.network_passphrase`; with no
     /// RPC_URL, MCP must derive the default endpoint from that stored value.
     #[tokio::test]
-    #[ignore = "needs postgres"]
+    #[ignore = "needs-postgres"]
     async fn resolves_default_rpc_url_from_stored_passphrase() {
         let state = fixture_state().await;
         sqlx::query(
@@ -1221,7 +1223,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs postgres"]
+    #[ignore = "needs-postgres"]
     async fn no_rpc_url_and_no_stored_passphrase_is_an_error() {
         let state = fixture_state().await;
         let err = resolve_rpc_url(&state.pool, None).await.unwrap_err();
@@ -1242,7 +1244,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs postgres"]
+    #[ignore = "needs-postgres"]
     async fn list_contracts_returns_empty_on_fresh_db() {
         let state = fixture_state().await;
         let result = tools::call(&state, "list_contracts", &json!({}))
@@ -1252,7 +1254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs postgres"]
+    #[ignore = "needs-postgres"]
     async fn query_events_returns_empty_for_unknown_contract() {
         let state = fixture_state().await;
         let result = tools::call(
@@ -1267,7 +1269,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs postgres"]
+    #[ignore = "needs-postgres"]
     async fn query_events_is_compact_by_default_and_include_raw_restores_full_row() {
         let state = fixture_state().await;
         let event_id = uuid::Uuid::new_v4().to_string();
@@ -1340,7 +1342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs postgres"]
+    #[ignore = "needs-postgres"]
     async fn get_contract_interface_errors_for_unindexed_contract() {
         let state = fixture_state().await;
         let err = tools::call(

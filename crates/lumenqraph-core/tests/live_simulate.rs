@@ -1,6 +1,9 @@
 //! Live end-to-end check of the read layer against Soroban testnet.
 //! Ignored by default (needs network + `curl`); run with:
 //!   cargo test -p lumenqraph-core --test live_simulate -- --ignored --nocapture
+//!
+//! Reason category: `needs-network` — see `docs/ignored-tests.md` for the
+//! inventory and the scheduled CI job that runs this test.
 
 use std::process::Command;
 
@@ -23,7 +26,7 @@ fn decimals_spec() -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "network"]
+#[ignore = "needs-network"]
 fn simulate_decimals_on_testnet() {
     let call = encode_call(&decimals_spec(), NATIVE_SAC, "decimals", &json!({}), None)
         .expect("encode call");

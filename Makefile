@@ -1,4 +1,4 @@
-.PHONY: help db db-down migrate seed build test test-db test-smoke fmt lint doc-check indexer api webhooks backfill up down mcp sdk-ts sdk-py openapi-check migrations-lint deny audit dashboards-check env-check ci
+.PHONY: help db db-down migrate seed build test test-db test-smoke fmt lint doc-check indexer api webhooks backfill up down mcp sdk-ts sdk-py openapi-check migrations-lint deny audit dashboards-check env-check config-docs-check sensitive-logging-check repo-hygiene-check scripts-test ci
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -111,7 +111,19 @@ dashboards-check: ## Validate dashboard metric definitions
 env-check: ## Verify .env.example documents every env var the code reads
 	python3 scripts/check_env_example.py
 
-ci: fmt lint env-check dashboards-check test sdk-ts sdk-py openapi-check explorer deny ## Run the same checks as CI (minus network-dependent E2E)
+config-docs-check: ## Verify configuration docs cover every config option the code reads
+	python3 scripts/check_config_docs.py
+
+sensitive-logging-check: ## Verify no secrets or sensitive values are logged
+	python3 scripts/check_sensitive_logging.py
+
+repo-hygiene-check: ## Verify repository hygiene rules
+	python3 scripts/check_repository_hygiene.py
+
+scripts-test: ## Run the fixture tests for the CI gate scripts
+	python3 -m pytest scripts/test_check_sensitive_logging.py scripts/test_validate_dashboard_metrics.py scripts/test_check_openapi_drift.py scripts/test_check_env_example.py scripts/test_check_config_docs.py
+
+ci: fmt lint env-check config-docs-check dashboards-check sensitive-logging-check repo-hygiene-check scripts-test test sdk-ts sdk-py openapi-check explorer deny ## Run the same checks as CI (minus network-dependent E2E)
 
 up: ## Full stack in Docker
 	docker compose -f docker-compose.full.yml up --build -d

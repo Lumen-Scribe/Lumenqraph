@@ -262,6 +262,17 @@ jobs:
         run: python3 scripts/check_repository_hygiene.py
       - name: Test E2E smoke response fixtures
         run: bash scripts/e2e_smoke_test.sh --self-test
+      # Issue #1002: the drift-check scripts gate CI, so their pass/fail
+      # behaviour is covered by fixture tests too.
+      - name: Test drift-check script fixtures
+        run: |
+          python3 scripts/test_check_openapi_drift.py
+          python3 scripts/test_check_env_example.py
+          python3 scripts/test_check_config_docs.py
+      # Issue #1000: self-test for the aggregate local check script so it
+      # cannot silently drift from the CI workflow.
+      - name: Test run-all-in-one script
+        run: bash scripts/run-all-in-one.sh --self-test
       - name: Verify database is available for ignored tests
         run: |
           if [ -z "${TEST_DATABASE_URL:-}" ]; then
@@ -534,6 +545,26 @@ jobs:
               exit 1
             fi
           done
+
+  # Issue #1001: ignored tests that need live network access cannot run in the
+  # Postgres-backed build-test job. Run them on the weekly schedule so the
+  # coverage they represent is exercised at least once a week.
+  network-ignored-tests:
+    name: Network Ignored Tests (scheduled)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: network-ignored-tests
+      - name: Run network-ignored tests
+        run: |
+          cargo test --locked -p lumenqraph-core --test live_simulate -- --ignored --test-threads=1
 
   # Issue #897: KNOWN_GAPS.md must stay auditable. Every row needs an open
   # tracking issue, and the audited commit must remain reachable from HEAD.
