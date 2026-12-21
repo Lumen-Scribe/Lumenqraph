@@ -402,11 +402,11 @@ The API service serves indexed data over HTTP, with rate limiting and optional A
 #### `RATE_LIMIT_TRUST_XFF`
 | Property | Value |
 |----------|-------|
-| **Default** | `false` |
-| **Example** | `true` |
+| **Default** | Unset (falls back to `0` trusted hops) |
+| **Example** | `true` (deprecated one-hop alias) |
 | **Valid Range** | `true` \| `false` |
 | **Services** | API |
-| **Tradeoff** | **Proxy-behind Setup** vs **Security**: When ON, uses the **right-most** `X-Forwarded-For` entry (the one appended by the proxy in front of this instance) to identify the client IP — i.e. exactly one trusted hop. Necessary when behind nginx/HAProxy or when this instance is mounted by a sibling via `INSTANCE_MOUNTS`. When OFF, uses connection source IP. **Only enable if behind a trusted proxy**; otherwise attackers can forge IPs and bypass rate limits. Recommended: `true` if behind reverse proxy, `false` otherwise |
+| **Tradeoff** | Deprecated compatibility alias for `TRUSTED_PROXY_HOPS`. It is read only when `TRUSTED_PROXY_HOPS` is unset: `true` maps to `1` trusted hop and `false` to `0`; an explicit `TRUSTED_PROXY_HOPS` value takes precedence. Use `TRUSTED_PROXY_HOPS` for new deployments. A startup warning is emitted when this alias is used. |
 
 #### `TRUSTED_PROXY_HOPS`
 | Property | Value |
@@ -779,7 +779,7 @@ REQUIRE_API_KEY=true
 RPC_REQUIRE_API_KEY=true
 ANON_RATE_LIMIT_PER_MIN=20
 RPC_ROUTE_RATE_LIMIT_PER_MIN=5
-RATE_LIMIT_TRUST_XFF=true  # Only if behind trusted reverse proxy
+TRUSTED_PROXY_HOPS=1  # Only if behind exactly one trusted reverse proxy
 
 # Hardening
 GRAPHQL_INTROSPECTION_ENABLED=false

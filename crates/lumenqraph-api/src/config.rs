@@ -81,9 +81,6 @@ pub struct ApiConfig {
     pub rpc_require_auth: bool,
     pub rpc_anon_rate_limit: i32,
     pub metrics_require_auth: bool,
-    /// Trust `X-Forwarded-For` / `Forwarded` for the client IP. Only the
-    /// right-most (last-hop) entry is used — see `auth::extract_client_ip`.
-    pub trust_xff: bool,
     pub max_concurrent_per_ip: usize,
 
     pub call_cache_max_entries: usize,
@@ -168,7 +165,6 @@ impl ApiConfig {
             rpc_require_auth: env_bool("RPC_REQUIRE_API_KEY", false)?,
             rpc_anon_rate_limit: env_range("RPC_ROUTE_RATE_LIMIT_PER_MIN", 10, 0, 1_000_000)?,
             metrics_require_auth: env_bool("METRICS_REQUIRE_API_KEY", false)?,
-            trust_xff: env_bool("RATE_LIMIT_TRUST_XFF", false)?,
             max_concurrent_per_ip: env_range("MAX_CONCURRENT_PER_IP", 100, 1, 100_000)?,
 
             call_cache_max_entries: env_range("CALL_CACHE_MAX_ENTRIES", 1000, 1, 10_000_000)?,
@@ -286,7 +282,6 @@ impl ApiConfig {
             rpc_require_auth: false,
             rpc_anon_rate_limit: 10,
             metrics_require_auth: false,
-            trust_xff: false,
             max_concurrent_per_ip: 100,
             call_cache_max_entries: 100,
             call_cache_ttl_secs: 5,
@@ -342,7 +337,6 @@ impl fmt::Debug for ApiConfig {
             rpc_require_auth,
             rpc_anon_rate_limit,
             metrics_require_auth,
-            trust_xff,
             max_concurrent_per_ip,
             call_cache_max_entries,
             call_cache_ttl_secs,
@@ -382,7 +376,6 @@ impl fmt::Debug for ApiConfig {
             .field("rpc_require_auth", rpc_require_auth)
             .field("rpc_anon_rate_limit", rpc_anon_rate_limit)
             .field("metrics_require_auth", metrics_require_auth)
-            .field("trust_xff", trust_xff)
             .field("max_concurrent_per_ip", max_concurrent_per_ip)
             .field("call_cache_max_entries", call_cache_max_entries)
             .field("call_cache_ttl_secs", call_cache_ttl_secs)
@@ -708,7 +701,6 @@ mod tests {
             "rpc_require_auth",
             "rpc_anon_rate_limit",
             "metrics_require_auth",
-            "trust_xff",
             "max_concurrent_per_ip",
             "call_cache_max_entries",
             "call_cache_ttl_secs",

@@ -17,8 +17,10 @@
 //! (`auth::proxy_rate_limit`), and appends the client IP to
 //! `X-Forwarded-For` so the upstream can limit per client instead of seeing
 //! every request come from the proxy. Upstreams should set
-//! `RATE_LIMIT_TRUST_XFF=true` and so trust exactly one hop: the right-most
+//! `TRUSTED_PROXY_HOPS=1` and so trust exactly one hop: the right-most
 //! `X-Forwarded-For` entry, which is the one this proxy appended (#442).
+//! `RATE_LIMIT_TRUST_XFF=true` remains a deprecated one-hop alias when
+//! `TRUSTED_PROXY_HOPS` is unset.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -52,7 +54,7 @@ const SKIP_HEADERS: &[&str] = &[
 ];
 
 /// The caller's IP as resolved by `auth::proxy_rate_limit` (honouring
-/// `RATE_LIMIT_TRUST_XFF`), passed to the proxy handler as a request extension.
+/// `TRUSTED_PROXY_HOPS`), passed to the proxy handler as a request extension.
 #[derive(Debug, Clone)]
 pub struct ClientIp(pub String);
 

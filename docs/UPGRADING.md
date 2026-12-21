@@ -186,7 +186,7 @@ All new variables have safe defaults and are **optional** unless marked
 | `GRAPHQL_MAX_DEPTH` | `12` | GraphQL query depth limit. Prevents deeply nested DoS queries. |
 | `GRAPHQL_MAX_COMPLEXITY` | `1000` | GraphQL query complexity limit. |
 | `GRAPHQL_INTROSPECTION_ENABLED` | `false` | Set `true` in dev/staging to enable GraphiQL IDE. See breaking change #4 above. |
-| `RATE_LIMIT_TRUST_XFF` | `false` | Trust `X-Forwarded-For` for rate limiting. Enable only behind a trusted proxy. |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of trusted reverse proxies. Set to `1` behind one trusted proxy. The deprecated `RATE_LIMIT_TRUST_XFF` alias maps `true`/`false` to `1`/`0` only when this variable is unset. |
 | `RATE_LIMIT_BACKEND` | `memory` | `memory` (per-instance) or `redis` (global across replicas). |
 | `REDIS_URL` | *(none)* | Required when `RATE_LIMIT_BACKEND=redis`. |
 | `RPC_ROUTE_RATE_LIMIT_PER_MIN` | `10` | Separate, tighter rate limit for `/call` and `/simulate` routes. |

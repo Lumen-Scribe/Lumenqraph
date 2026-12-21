@@ -73,18 +73,31 @@ pub struct IpConfig {
     pub platform_header: Option<String>,
 }
 
-/// Parse `TRUSTED_PROXY_HOPS`. Unset or unparseable values mean zero hops, so
-/// a directly exposed API never trusts a client-supplied `X-Forwarded-For`.
-fn parse_trusted_proxy_hops(raw: Option<&str>) -> usize {
-    raw.and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(0)
+/// Parse the canonical proxy-hop count, falling back to the deprecated boolean
+/// alias only when `TRUSTED_PROXY_HOPS` is unset. Unparseable values mean zero.
+fn parse_trusted_proxy_hops(raw: Option<&str>, legacy_trust_xff: Option<&str>) -> usize {
+    if let Some(raw) = raw {
+        return raw.trim().parse::<usize>().unwrap_or(0);
+    }
+
+    match legacy_trust_xff.map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("true") => 1,
+        _ => 0,
+    }
 }
 
 impl IpConfig {
     /// Read configuration from the environment. Called once at startup.
     pub fn from_env() -> Self {
+        let configured_hops = std::env::var("TRUSTED_PROXY_HOPS").ok();
+        let legacy_trust_xff = std::env::var("RATE_LIMIT_TRUST_XFF").ok();
+        if configured_hops.is_none() && legacy_trust_xff.is_some() {
+            tracing::warn!(
+                "RATE_LIMIT_TRUST_XFF is deprecated; use TRUSTED_PROXY_HOPS (true maps to 1 hop)"
+            );
+        }
         let trusted_proxy_hops =
-            parse_trusted_proxy_hops(std::env::var("TRUSTED_PROXY_HOPS").ok().as_deref());
+            parse_trusted_proxy_hops(configured_hops.as_deref(), legacy_trust_xff.as_deref());
 
         let platform_header = std::env::var("CLIENT_IP_HEADER").ok().and_then(|v| {
             let v = v.trim().to_lowercase();
@@ -952,15 +965,26 @@ mod tests {
 
     #[test]
     fn unset_trusted_proxy_hops_defaults_to_zero() {
-        assert_eq!(parse_trusted_proxy_hops(None), 0);
-        assert_eq!(parse_trusted_proxy_hops(Some("not-a-number")), 0);
-        assert_eq!(parse_trusted_proxy_hops(Some(" 2 ")), 2);
+        assert_eq!(parse_trusted_proxy_hops(None, None), 0);
+        assert_eq!(parse_trusted_proxy_hops(Some("not-a-number"), None), 0);
+        assert_eq!(parse_trusted_proxy_hops(Some(" 2 "), None), 2);
+    }
+
+    #[test]
+    fn legacy_trust_xff_maps_to_one_hop_only_when_canonical_setting_is_unset() {
+        let headers = make_headers("x-forwarded-for", "1.2.3.4, 5.6.7.8");
+        let legacy_hops = parse_trusted_proxy_hops(None, Some("true"));
+        assert_eq!(legacy_hops, 1);
+        assert_eq!(extract_client_ip(&headers, None, &cfg(legacy_hops)), "5.6.7.8");
+        assert_eq!(parse_trusted_proxy_hops(None, Some("false")), 0);
+        assert_eq!(parse_trusted_proxy_hops(Some("0"), Some("true")), 0);
+        assert_eq!(parse_trusted_proxy_hops(Some("2"), Some("true")), 2);
     }
 
     #[test]
     fn default_config_ignores_spoofed_xff_when_exposed_directly() {
         let cfg = IpConfig {
-            trusted_proxy_hops: parse_trusted_proxy_hops(None),
+            trusted_proxy_hops: parse_trusted_proxy_hops(None, None),
             platform_header: None,
         };
         let peer: SocketAddr = "10.0.0.5:4321".parse().unwrap();

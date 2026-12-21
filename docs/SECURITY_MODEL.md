@@ -78,7 +78,9 @@ This document outlines Lumenqraph's security posture, including trust boundaries
    ```
    Default: 60 req/min per IP
    Configurable via ANON_RATE_LIMIT_PER_MIN
-   Trust X-Forwarded-For via RATE_LIMIT_TRUST_XFF (proxy only)
+   Trust X-Forwarded-For via `TRUSTED_PROXY_HOPS` (proxy only; default `0`).
+   The deprecated `RATE_LIMIT_TRUST_XFF=true` alias maps to one hop only when
+   `TRUSTED_PROXY_HOPS` is unset.
    ```
 
 2. **API Key Tiers**
