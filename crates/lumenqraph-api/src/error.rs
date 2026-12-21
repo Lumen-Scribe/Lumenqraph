@@ -19,12 +19,20 @@
 //! | `bad_request`         | 400         | Malformed input, invalid parameter value, wrong type.  |
 //! | `invalid_contract_id` | 400         | `:contract_id` path segment is not a valid `C…` strkey. |
 //! | `unauthorized`        | 401         | Missing or revoked API key.                            |
+//! | `key_expired`         | 401         | API key's `expires_at` has passed; re-authenticate.    |
+//! | `insufficient_scope`  | 403         | API key is valid but lacks the scope the route requires. |
 //! | `not_found`           | 404         | Requested resource does not exist.                     |
+//! | `conflict`            | 409         | Request conflicts with the current state of the resource. |
 //! | `rate_limited`        | 429         | Caller exceeded the request-per-minute limit. Carries a `Retry-After` header. |
-//! | `simulation_failed`   | 400         | RPC simulation returned an error (contract trap, etc.).|
+//! | `simulation_failed`   | 400         | RPC simulation returned an error (contract trap, etc.). May carry a `contract_error` detail object. |
+//! | `not_a_view_function` | 400         | `/call` refused a state-changing function; pass `allow_mutating=true` to opt in. |
 //! | `spec_unavailable`    | 404         | Contract has not been indexed yet; retry later.        |
-//! | `sac_not_supported`   | 422         | Stellar Asset Contract: no WASM spec; retrying will not help. |
+//! | `feature_disabled`    | 501         | The requested feature is disabled on this deployment.  |
 //! | `internal_error`      | 500         | Unexpected server-side failure (details are logged).   |
+//!
+//! `contract_error` is not a `code` value: it is an optional object field on
+//! `simulation_failed` responses carrying the decoded contract error
+//! (`{ "code": 6, "name": "InsufficientAllowance", "doc": "…" }`).
 
 use std::fmt;
 
@@ -56,6 +64,45 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
+    /// Every variant of [`ErrorCode`], in documentation order.
+    ///
+    /// Used by tests that assert each code is documented in `docs/API.md` and
+    /// `openapi.yaml`; keep this in sync when adding a variant.
+    pub const ALL: [ErrorCode; 13] = [
+        ErrorCode::BadRequest,
+        ErrorCode::InvalidContractId,
+        ErrorCode::Unauthorized,
+        ErrorCode::KeyExpired,
+        ErrorCode::InsufficientScope,
+        ErrorCode::NotFound,
+        ErrorCode::Conflict,
+        ErrorCode::RateLimited,
+        ErrorCode::SimulationFailed,
+        ErrorCode::NotAViewFunction,
+        ErrorCode::SpecUnavailable,
+        ErrorCode::FeatureDisabled,
+        ErrorCode::InternalError,
+    ];
+
+    /// The HTTP status this code is returned with.
+    pub fn http_status(self) -> StatusCode {
+        match self {
+            ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidContractId => StatusCode::BAD_REQUEST,
+            ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+            ErrorCode::KeyExpired => StatusCode::UNAUTHORIZED,
+            ErrorCode::InsufficientScope => StatusCode::FORBIDDEN,
+            ErrorCode::NotFound => StatusCode::NOT_FOUND,
+            ErrorCode::Conflict => StatusCode::CONFLICT,
+            ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::SimulationFailed => StatusCode::BAD_REQUEST,
+            ErrorCode::NotAViewFunction => StatusCode::BAD_REQUEST,
+            ErrorCode::SpecUnavailable => StatusCode::NOT_FOUND,
+            ErrorCode::FeatureDisabled => StatusCode::NOT_IMPLEMENTED,
+            ErrorCode::InternalError => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
     /// The stable wire string sent to clients.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -349,5 +396,39 @@ mod tests {
         let resp = ApiError::not_found("nope").into_response();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert!(resp.headers().get("Retry-After").is_none());
+    }
+
+    #[test]
+    fn all_codes_have_unique_wire_strings() {
+        let mut seen = std::collections::HashSet::new();
+        for code in ErrorCode::ALL {
+            assert!(
+                seen.insert(code.as_str()),
+                "duplicate wire string `{}` in ErrorCode::ALL",
+                code.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn every_error_code_is_documented() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("crate lives at <repo>/crates/lumenqraph-api");
+        let docs = std::fs::read_to_string(root.join("docs/API.md"))
+            .expect("docs/API.md must be readable");
+        let spec = std::fs::read_to_string(root.join("openapi.yaml"))
+            .expect("openapi.yaml must be readable");
+
+        let missing: Vec<&str> = ErrorCode::ALL
+            .iter()
+            .map(|c| c.as_str())
+            .filter(|s| !docs.contains(s) || !spec.contains(s))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "error codes missing from docs/API.md or openapi.yaml: {missing:?}"
+        );
     }
 }

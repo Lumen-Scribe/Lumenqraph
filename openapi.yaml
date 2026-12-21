@@ -543,21 +543,33 @@ components:
       description: |
         Stable machine-readable error code. Clients should treat unknown
         values as generic errors rather than failing to parse.
+
+        - `bad_request` (400): Malformed request, invalid parameter or cursor.
+        - `invalid_contract_id` (400): The supplied contract id is not a valid `C…` address.
+        - `unauthorized` (401): Missing or invalid API key.
+        - `key_expired` (401): The API key has expired. Re-authenticate with a new key.
+        - `insufficient_scope` (403): The API key lacks the scope required for this operation.
+        - `not_found` (404): The requested resource does not exist.
+        - `conflict` (409): The request conflicts with existing state.
+        - `rate_limited` (429): Rate limit exceeded. Retry after `Retry-After`.
+        - `simulation_failed` (422): The simulated call failed on-chain. See `contract_error`.
+        - `not_a_view_function` (400): `/call` only accepts read-only view functions.
+        - `spec_unavailable` (404): No on-chain interface spec is available for the contract.
+        - `feature_disabled` (403): The requested feature is disabled on this deployment.
+        - `internal_error` (500): Unexpected server error.
       enum:
         - bad_request
+        - invalid_contract_id
         - unauthorized
-        - forbidden
+        - key_expired
+        - insufficient_scope
         - not_found
         - conflict
         - rate_limited
-        - invalid_contract_id
-        - invalid_cursor
-        - invalid_offset
-        - invalid_request
         - simulation_failed
-        - call_failed
-        - upstream_unavailable
-        - service_unavailable
+        - not_a_view_function
+        - spec_unavailable
+        - feature_disabled
         - internal_error
 
     ErrorResponse:
@@ -568,6 +580,13 @@ components:
           type: string
         code:
           $ref: "#/components/schemas/ErrorCode"
+        contract_error:
+          type: string
+          nullable: true
+          description: |
+            Decoded contract error detail, returned with `simulation_failed`.
+            Names the contract error variant (e.g. `InsufficientBalance`) when
+            the contract's spec is available.
         request_id:
           type: string
           nullable: true
@@ -886,6 +905,10 @@ paths:
             application/json:
               schema:
                 type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -924,6 +947,8 @@ paths:
                 type: string
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -943,6 +968,8 @@ paths:
                 type: object
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -968,6 +995,8 @@ paths:
                 type: string
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /contracts/{contract_id}/interface:
     get:
@@ -988,6 +1017,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1006,6 +1037,8 @@ paths:
             application/json:
               schema:
                 type: object
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1037,6 +1070,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1055,6 +1090,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ContractState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1078,6 +1115,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ContractData"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1097,6 +1136,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DataKeyHistory"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1114,6 +1155,10 @@ paths:
             application/json:
               schema:
                 type: array
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /contracts/{contract_id}/events:
     get:
@@ -1139,6 +1184,8 @@ paths:
                 $ref: "#/components/schemas/EventsPage"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /events/{event_id}:
     get:
@@ -1158,6 +1205,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/EventRecord"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1219,6 +1268,8 @@ paths:
                       $ref: "#/components/schemas/EventRecord"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /contracts/{contract_id}/transfers:
     get:
@@ -1246,495 +1297,4 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TransfersPage"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-
-  /contracts/{contract_id}/swaps:
-    get:
-      operationId: listContractSwaps
-      summary: Materialized AMM swaps, newest first.
-      tags: [transfers]
-      parameters:
-        - $ref: "#/components/parameters/ContractId"
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/After"
-        - name: sender
-          in: query
-          schema:
-            type: string
-          description: Filter by sender address.
-        - name: sell_token
-          in: query
-          schema:
-            type: string
-          description: Filter by sold token.
-        - name: buy_token
-          in: query
-          schema:
-            type: string
-          description: Filter by bought token.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MaterializedPage"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-
-  /contracts/{contract_id}/nfts:
-    get:
-      operationId: listContractNftEvents
-      summary: Materialized NFT mint/transfer/burn events, newest first.
-      tags: [transfers]
-      parameters:
-        - $ref: "#/components/parameters/ContractId"
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/After"
-        - name: kind
-          in: query
-          schema:
-            type: string
-            enum: [mint, transfer, burn]
-          description: Filter by event kind.
-        - name: from
-          in: query
-          schema:
-            type: string
-          description: Filter by sender address.
-        - name: to
-          in: query
-          schema:
-            type: string
-          description: Filter by recipient address.
-        - name: token_id
-          in: query
-          schema:
-            type: string
-          description: Filter by token id.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MaterializedPage"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-
-  /contracts/{contract_id}/liquidity:
-    get:
-      operationId: listContractLiquidityEvents
-      summary: Materialized liquidity add/remove events, newest first.
-      tags: [transfers]
-      parameters:
-        - $ref: "#/components/parameters/ContractId"
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/After"
-        - name: kind
-          in: query
-          schema:
-            type: string
-            enum: [add, remove]
-          description: Filter by event kind.
-        - name: provider
-          in: query
-          schema:
-            type: string
-          description: Filter by liquidity provider.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/MaterializedPage"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-
-  /contracts/{contract_id}/call:
-    post:
-      operationId: callContractFunction
-      summary: Invoke a view function read-only and get a typed result.
-      tags: [read-layer]
-      parameters:
-        - $ref: "#/components/parameters/ContractId"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CallRequest"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CallResult"
-        "400":
-          description: Unknown function or bad arguments.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /contracts/{contract_id}/simulate:
-    post:
-      operationId: simulateContractCall
-      summary: Dry-run any call and preview its result, events, and cost.
-      tags: [read-layer]
-      parameters:
-        - $ref: "#/components/parameters/ContractId"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CallRequest"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CallResult"
-        "400":
-          description: Unknown function or bad arguments.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /webhooks:
-    post:
-      operationId: createWebhook
-      summary: Register a webhook subscription.
-      tags: [webhooks]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateWebhookRequest"
-      responses:
-        "200":
-          description: Subscription created. The `secret` field is only returned here.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WebhookCreated"
-    get:
-      operationId: listWebhooks
-      summary: List webhook subscriptions (secrets omitted).
-      tags: [webhooks]
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/WebhookSubscription"
-
-  /webhooks/{id}:
-    patch:
-      operationId: updateWebhook
-      summary: Update a webhook subscription.
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/UpdateWebhookRequest"
-      responses:
-        "200":
-          description: Updated subscription (secret omitted).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/WebhookSubscription"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    delete:
-      operationId: deleteWebhook
-      summary: Delete a webhook subscription.
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "204":
-          description: Deleted.
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /webhooks/{id}/deliveries:
-    get:
-      operationId: listWebhookDeliveries
-      summary: Delivery attempts for a subscription, newest first (keyset on delivery id).
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Offset"
-        - $ref: "#/components/parameters/After"
-        - name: include_summary
-          in: query
-          schema:
-            type: boolean
-            default: false
-          description: Include per-status counts (runs an aggregate over all deliveries).
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DeliveriesPage"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /webhooks/{id}/redrive:
-    post:
-      operationId: redriveWebhook
-      summary: Requeue failed deliveries for a webhook.
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: Redrive scheduled.
-          content:
-            application/json:
-              schema:
-                type: object
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /webhooks/{id}/reenable:
-    post:
-      operationId: reenableWebhook
-      summary: Re-activate a webhook that was disabled after repeated failures.
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: Webhook re-enabled.
-          content:
-            application/json:
-              schema:
-                type: object
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /webhooks/{id}/rotate-secret:
-    post:
-      operationId: rotateWebhookSecret
-      summary: Issue a new signing secret for a webhook.
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: New secret issued. The secret is returned only in this response.
-          content:
-            application/json:
-              schema:
-                type: object
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /webhooks/{id}/test:
-    post:
-      operationId: testWebhook
-      summary: Send a test delivery to a webhook's URL.
-      tags: [webhooks]
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-      responses:
-        "200":
-          description: Test delivery attempted; the result is in the body.
-          content:
-            application/json:
-              schema:
-                type: object
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /admin/keys:
-    get:
-      operationId: listAdminKeys
-      summary: List all API keys (metadata only; never plaintext keys).
-      tags: [admin]
-      responses:
-        "200":
-          description: All API keys, newest first.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/KeyMeta"
-        "401":
-          description: Missing or invalid admin credentials.
-        "404":
-          description: Admin API disabled (ADMIN_TOKEN is unset).
-    post:
-      operationId: createAdminKey
-      summary: Create an API key. The plaintext key is returned only once.
-      tags: [admin]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CreateKeyRequest"
-      responses:
-        "201":
-          description: Key created. Store the returned `key` now; it cannot be retrieved again.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CreatedKey"
-        "400":
-          description: Invalid name, tier, rate limit, scopes or expiry.
-        "401":
-          description: Missing or invalid admin credentials.
-        "404":
-          description: Admin API disabled (ADMIN_TOKEN is unset).
-
-  /admin/keys/{prefix}/revoke:
-    post:
-      operationId: revokeAdminKey
-      summary: Revoke an API key immediately. Idempotent.
-      tags: [admin]
-      parameters:
-        - name: prefix
-          in: path
-          required: true
-          description: At least 8 lowercase hex characters of the key's SHA-256 hash.
-          schema:
-            type: string
-      responses:
-        "200":
-          description: Key revoked (or already revoked).
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/KeyMeta"
-        "400":
-          description: Malformed prefix.
-        "401":
-          description: Missing or invalid admin credentials.
-        "404":
-          description: No key matches the prefix.
-        "409":
-          description: The prefix matches more than one key; use a longer prefix.
-
-  /admin/keys/{prefix}/rotate:
-    post:
-      operationId: rotateAdminKey
-      summary: Issue a replacement key with the same settings. The old key is revoked now, or after grace_seconds.
-      tags: [admin]
-      parameters:
-        - name: prefix
-          in: path
-          required: true
-          description: At least 8 lowercase hex characters of the key's SHA-256 hash.
-          schema:
-            type: string
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RotateKeyRequest"
-      responses:
-        "200":
-          description: Replacement key issued. The plaintext `key` is shown only in this response.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/RotatedKey"
-        "400":
-          description: Malformed prefix or grace_seconds out of range.
-        "401":
-          description: Missing or invalid admin credentials.
-        "404":
-          description: No key matches the prefix.
-        "409":
-          description: The prefix is ambiguous, or the key is already revoked.
-
-  /graphql:
-    post:
-      operationId: graphql
-      summary: Execute a GraphQL query.
-      tags: [graphql]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [query]
-              properties:
-                query:
-                  type: string
-                variables:
-                  type: object
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
+                $ref: "#/components/s
