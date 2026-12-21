@@ -33,11 +33,16 @@ pub struct EventResponse {
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct ErrorResponse {
     /// Stable machine-readable code. One of: `bad_request`,
-    /// `invalid_contract_id`, `unauthorized`, `not_found`, `rate_limited`,
-    /// `simulation_failed`, `spec_unavailable`, `internal_error`.
+    /// `invalid_contract_id`, `unauthorized`, `key_expired`,
+    /// `insufficient_scope`, `not_found`, `rate_limited`,
+    /// `not_a_view_function`, `feature_disabled`, `simulation_failed`,
+    /// `spec_unavailable`, `internal_error`.
     pub code: String,
     /// Human-readable description of the error. Do not parse this field.
     pub error: String,
+    /// Present on `contract_error` responses: the decoded contract-level
+    /// failure, including its name and diagnostic details.
+    pub contract_error: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]

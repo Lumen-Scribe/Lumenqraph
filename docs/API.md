@@ -27,18 +27,35 @@ response is produced, or when the request is cancelled or times out. Server-Sent
 count toward `MAX_CONCURRENT_PER_IP`. They are capped separately: 1000 streams in total and 100 per
 key (`routes/stream.rs`).
 
-| Code                | HTTP status | When                                                                  |
-|---------------------|-------------|-----------------------------------------------------------------------|
-|---------------------|-------------|-----------------------------------------------------------------------|
-| `bad_request`       | 400         | Malformed input, invalid parameter value, or wrong argument type.    |
-| `invalid_contract_id` | 400       | The `:contract_id` path segment is not a valid `C…` contract strkey. |
-| `unauthorized`      | 401         | Missing, invalid, or revoked API key.                                 |
-| `not_found`         | 404         | The requested resource does not exist.                                |
-| `rate_limited`      | 429         | Caller exceeded the requests-per-minute or concurrent-request limit. Concurrency rejections carry `Retry-After: 1` and `X-Concurrency-Limit`. |
-| `simulation_failed` | 400         | RPC simulation returned an error (contract trap, bad call, etc.).    |
-| `spec_unavailable`  | 404         | Contract has not been indexed yet. The indexer fetches the interface on first sighting — retry after the contract has been seen. |
-| `sac_not_supported` | 422         | The contract is a Stellar Asset Contract (or has no WASM spec). Retrying will never help; use the token metadata endpoints instead of `/call` or `/simulate`. |
-| `internal_error`    | 500         | Unexpected server-side failure. Details are logged, not exposed.     |
+| Code                  | HTTP status | When                                                                  | Client action |
+|-----------------------|-------------|-----------------------------------------------------------------------|---------------|
+| `bad_request`         | 400         | Malformed input, invalid parameter value, or wrong argument type.    | Fix the request; do not retry unchanged. |
+| `invalid_contract_id` | 400         | The `:contract_id` path segment is not a valid `C…` contract strkey. | Fix the contract id. |
+| `unauthorized`        | 401         | Missing, invalid, or revoked API key.                                 | Supply a valid key; if revoked, request a new one. |
+| `key_expired`         | 401         | The API key is past its `expires_at`.                                 | Re-authenticate with a non-expired key; request a new key or rotate. |
+| `insufficient_scope`  | 403         | The key is valid but lacks the scope the route requires (e.g. `webhooks:write`). | Use a key with the required scope; do not retry with the same key. |
+| `not_found`           | 404         | The requested resource does not exist.                                | Check the identifier; do not retry. |
+| `conflict`            | 409         | The request conflicts with current state (e.g. ambiguous key prefix, already-revoked key, open secret-rotation grace window, inactive subscription). | Resolve the conflict (disambiguate, re-enable, wait) before retrying. |
+| `rate_limited`        | 429         | Caller exceeded the requests-per-minute or concurrent-request limit. Concurrency rejections carry `Retry-After: 1` and `X-Concurrency-Limit`. | Back off and retry after the indicated delay. |
+| `simulation_failed`   | 400         | RPC simulation returned an error (contract trap, bad call, etc.).    | Fix the call; inspect `contract_error` when present. |
+| `not_a_view_function` | 400         | `/call` was asked to invoke a function that is not a view function (it may change state). | Use `/simulate`, or opt in with `allow_mutating=true` on `/call`. |
+| `spec_unavailable`    | 404         | Contract has not been indexed yet. The indexer fetches the interface on first sighting — retry after the contract has been seen. | Retry after the contract has been seen. |
+| `sac_not_supported`   | 422         | The contract is a Stellar Asset Contract (or has no WASM spec). Retrying will never help; use the token metadata endpoints instead of `/call` or `/simulate`. | Stop retrying; use the token metadata endpoints. |
+| `feature_disabled`    | 501         | The endpoint or feature is disabled on this deployment (e.g. GraphQL introspection, admin API without `ADMIN_TOKEN`, or an indexer feature flag that is off). | Stop retrying; enable the feature or use another endpoint. |
+| `internal_error`      | 500         | Unexpected server-side failure. Details are logged, not exposed.     | Retry with backoff; report if it persists. |
+
+**`contract_error` on `simulation_failed`:** when the simulation failure is a
+contract-level error, the response also carries a `contract_error` field with
+the decoded error name (and code) so clients can branch on it without parsing
+the message:
+
+```json
+{ "code": "simulation_failed", "error": "simulation failed: ...",
+  "contract_error": { "type": "contract", "code": 1, "name": "Error" } }
+```
+
+`contract_error` is optional and omitted when the failure is not a contract
+error (e.g. a malformed call or RPC transport failure).
 
 ## Public
 
