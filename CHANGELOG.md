@@ -177,6 +177,22 @@ a write conflict on `webhook_deliveries` during migration `0008`.
 `DATABASE_ACQUIRE_TIMEOUT_SECS`, `DATABASE_IDLE_TIMEOUT_SECS`.
 
 ### Changed
+- Postgres images in `docker-compose.yml` and `docker-compose.full.yml` are
+  pinned by digest instead of the floating `postgres:16-alpine` tag (#987), and
+  a Dependabot docker-ecosystem config (`.github/dependabot.yml`) refreshes
+  those digests weekly, so the local and full-stack environments cannot drift
+  apart.
+- `cargo-chef` and `cargo-about` are installed in the Dockerfile with explicit
+  `--version` pins (still `--locked`) (#988), so image builds and licence
+  notice generation no longer depend on whichever crate release was newest on
+  the day of the build. The local regeneration snippet in `SECURITY.md` and the
+  CI `cargo-about` install match the same pins.
+- CI installs `sqlx-cli`, `cargo-fuzz` and the codegen job's TypeScript at
+  pinned versions (#989, #990). The `sqlx` and `cargo-fuzz` binaries are cached
+  keyed on the pinned version so reruns skip the `cargo install` compile, and
+  the codegen job compiles its generated TypeScript fixtures with the exact
+  release locked in `sdk/typescript/package-lock.json` (asserted to satisfy the
+  SDK's own `typescript` devDependency) instead of a moving `typescript@5`.
 - **MSRV raised to Rust 1.85 (#532).** `Cargo.lock` now pins `zeroize 1.9.0`,
   `uuid 1.23.4` and `proptest 1.11.0`, all of which require Rust 1.85
   (`zeroize` also uses edition 2024). `rust-version` in `Cargo.toml`,

@@ -27,7 +27,9 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Digest-pinned (#987) so the local and full-stack environments run byte-for-byte
+    # the same Postgres build; Dependabot (.github/dependabot.yml) refreshes the digest.
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: lumenqraph
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}

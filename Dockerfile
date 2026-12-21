@@ -14,7 +14,10 @@ FROM rust:1-slim@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config \
     && rm -rf /var/lib/apt/lists/*
-RUN cargo install cargo-chef --locked
+# cargo-chef is pinned (#988): `--locked` only fixes cargo-chef's own
+# dependency tree, so without `--version` the caching behaviour baked into the
+# image depends on whatever release was newest on the day of the build.
+RUN cargo install cargo-chef --version 0.1.78 --locked
 
 FROM chef AS planner
 # Copy only what `cargo chef prepare` needs to resolve the workspace graph:
@@ -30,7 +33,9 @@ RUN cargo chef prepare --recipe-path recipe.json
 # the dependency licences require. Kept in its own stage so the tool install
 # does not bloat the builder or runtime layers.
 FROM chef AS licenses
-RUN cargo install cargo-about --locked
+# Same reasoning as cargo-chef above (#988): pin cargo-about so the licence
+# notice generation, and therefore THIRD_PARTY_LICENSES, is reproducible.
+RUN cargo install cargo-about --version 0.9.3 --locked
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY about.toml ./

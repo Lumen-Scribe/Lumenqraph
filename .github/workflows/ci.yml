@@ -105,6 +105,9 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgres://lumenqraph:lumenqraph@localhost:5432/lumenqraph
+      # Issue #989: sqlx-cli is pinned to an exact release so a new upstream
+      # version cannot change migrate/prepare behaviour between runs.
+      SQLX_CLI_VERSION: "0.9.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # stable
@@ -113,8 +116,17 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: migration-fresh-db
+      # Issue #989: cache the installed `sqlx` binary keyed on the pinned
+      # version, so reruns skip the multi-minute cargo install compile.
+      - name: Cache sqlx-cli binary
+        id: sqlx-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sqlx
+          key: sqlx-cli-${{ env.SQLX_CLI_VERSION }}-${{ runner.os }}
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --no-default-features --features postgres
+        if: steps.sqlx-cli.outputs.cache-hit != 'true'
+        run: cargo install sqlx-cli --version "$SQLX_CLI_VERSION" --locked --no-default-features --features postgres
       - name: Migrate a fresh database
         run: cargo sqlx migrate run --database-url "$DATABASE_URL"
       - name: Verify all migrations were recorded
@@ -281,9 +293,10 @@ jobs:
           fi
           pg_isready --dbname="$TEST_DATABASE_URL" --timeout=5
       - name: Install sqlx-cli
+        # Issue #989: same pinned release as the migration-fresh-db job.
         uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172
         with:
-          tool: sqlx-cli
+          tool: sqlx-cli@0.9.1
       - name: Check sqlx metadata is up-to-date
         run: cargo sqlx prepare --database-url "$DATABASE_URL" --check
       - name: Install cargo-llvm-cov
@@ -388,10 +401,47 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         with:
           python-version: "3.12"
+      # Issue #990: resolve the exact TypeScript version pinned in the
+      # TypeScript SDK's lockfile instead of the floating `typescript@5`
+      # range, so generated-client type checks cannot change with an
+      # upstream release and always run with the SDK's own compiler.
+      - name: Resolve pinned TypeScript version
+        if: steps.changed.outputs.run == 'true'
+        id: typescript
+        run: |
+          lock=sdk/typescript/package-lock.json
+          pkg=sdk/typescript/package.json
+          version=$(node -p "require('./$lock').packages['node_modules/typescript'].version")
+          spec=$(node -p "require('./$pkg').devDependencies.typescript")
+          node -e '
+            const spec = process.argv[1];
+            const version = process.argv[2];
+            const base = spec.replace(/^[~^=]/, "").split(".").map(Number);
+            const v = version.split(".").map(Number);
+            let ok;
+            if (spec.startsWith("^")) {
+              ok = v[0] === base[0] &&
+                (v[1] > base[1] || (v[1] === base[1] && v[2] >= base[2]));
+            } else if (spec.startsWith("~")) {
+              ok = v[0] === base[0] && v[1] === base[1] && v[2] >= base[2];
+            } else {
+              ok = version === spec;
+            }
+            if (!ok) {
+              console.error(
+                "typescript " + version + " in the SDK lockfile does not satisfy " +
+                "the SDK devDependency " + spec
+              );
+              process.exit(1);
+            }
+          ' "$spec" "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Install TypeScript and mypy
         if: steps.changed.outputs.run == 'true'
+        env:
+          TYPESCRIPT_VERSION: ${{ steps.typescript.outputs.version }}
         run: |
-          npm install --no-save --no-package-lock typescript@5
+          npm install --no-save --no-package-lock "typescript@${TYPESCRIPT_VERSION}"
           pip install mypy
       - name: Generate golden and adversarial codegen fixtures
         if: steps.changed.outputs.run == 'true'
@@ -928,9 +978,11 @@ jobs:
         with:
           key: cargo-about
       - name: Install cargo-about
+        # Issue #989-class pin: same cargo-about release as the Docker build's
+        # licences stage, so CI and the image generate identical notices.
         uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2
         with:
-          tool: cargo-about
+          tool: cargo-about@0.9.3
       - name: Generate third-party licence notices
         run: |
           cargo about generate --config about.toml --fail \
@@ -1045,6 +1097,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: github.event_name != 'schedule'
+    env:
+      # Issue #989: cargo-fuzz is pinned to an exact release so new upstream
+      # behaviour cannot break the fuzz job with no repo change.
+      CARGO_FUZZ_VERSION: "0.13.2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # stable
@@ -1053,8 +1109,17 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: fuzz
+      # Issue #989: cache the cargo-fuzz binary keyed on the pinned version so
+      # reruns skip the cargo install compile.
+      - name: Cache cargo-fuzz binary
+        id: cargo-fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ env.CARGO_FUZZ_VERSION }}-${{ runner.os }}
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz
+        if: steps.cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
       - name: Fuzz XDR decoder (60s)
         run: cargo fuzz run fuzz_xdr_decoder --fuzz-dir fuzz -- -max_total_time=60
       - name: Fuzz contract spec parser (60s)
