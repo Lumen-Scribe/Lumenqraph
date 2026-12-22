@@ -73,7 +73,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # Explorer UI bundle (#635). Built in its own Node stage: scripts/build.mjs
 # generates app.js (not committed) and index.html, which must exist in the
 # image for the page's <script src="app.js"> to load under the CSP.
-FROM node:20-slim AS explorer-build
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS explorer-build
 WORKDIR /app/explorer
 COPY explorer/package.json explorer/package-lock.json ./
 RUN npm ci
