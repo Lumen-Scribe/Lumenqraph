@@ -5,7 +5,7 @@ use utoipa::OpenApi;
 use utoipa_redoc::{Redoc, Servable};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::openapi::ApiDoc;
+use crate::openapi;
 
 /// Serve the Swagger UI at `/docs`. Generic over the app state so it merges into
 /// the API router, which carries `AppState`.
@@ -14,7 +14,7 @@ where
     S: Clone + Send + Sync + 'static,
 {
     SwaggerUi::new("/docs/swagger-ui")
-        .url("/openapi.json", ApiDoc::openapi())
+        .external_url_unchecked("/openapi.json", openapi::build())
         .into()
 }
 
@@ -23,7 +23,7 @@ pub fn redoc_ui<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    Redoc::with_url("/redoc", ApiDoc::openapi()).into()
+    Redoc::with_url("/redoc", openapi::build()).into()
 }
 
 /// OpenAPI documentation endpoints: the JSON spec, Swagger UI and Redoc.

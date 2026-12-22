@@ -76,7 +76,7 @@ sdk-ts: ## Typecheck, lint, test, and verify codegen for the TypeScript SDK
 sdk-py: ## Install, test, and typecheck the Python SDK
 	cd sdk/python && pip install -e '.[dev]' && pytest && mypy .
 
-openapi-check: ## Verify openapi.yaml matches the API's generated schema
+openapi-check: ## Verify the API serves the canonical openapi.yaml
 	cargo run -p lumenqraph-api -- --print-openapi | python3 scripts/check_openapi_drift.py openapi.yaml -
 
 migrations-lint: ## Check new and changed migrations for lock-unsafe SQL

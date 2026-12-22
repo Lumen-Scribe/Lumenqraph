@@ -134,9 +134,7 @@ class CheckOpenapiDriftTests(unittest.TestCase):
         generated_path = generated_path or self.generated
         argv = [
             "check_openapi_drift.py",
-            "--committed",
             committed_path,
-            "--generated",
             generated_path,
         ]
         stdout = io.StringIO()
@@ -167,6 +165,28 @@ class CheckOpenapiDriftTests(unittest.TestCase):
         _write_yaml(generated_yaml, spec)
 
         code, stdout, stderr = self._run(committed_yaml, generated_yaml)
+
+        self.assertEqual(code, 0, msg=f"stdout={stdout!r} stderr={stderr!r}")
+
+    def test_component_parameter_references_pass(self):
+        spec = _base_spec()
+        spec["components"] = {
+            "parameters": {
+                "ItemLimit": {
+                    "name": "limit",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "integer"},
+                }
+            }
+        }
+        spec["paths"]["/items"]["get"]["parameters"] = [
+            {"$ref": "#/components/parameters/ItemLimit"}
+        ]
+        _write_json(self.committed, spec)
+        _write_json(self.generated, spec)
+
+        code, stdout, stderr = self._run()
 
         self.assertEqual(code, 0, msg=f"stdout={stdout!r} stderr={stderr!r}")
 
@@ -213,12 +233,38 @@ class CheckOpenapiDriftTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("offset", stderr)
 
+    def test_response_code_drift_fails(self):
+        committed = _base_spec()
+        generated = _base_spec()
+        del generated["paths"]["/items"]["get"]["responses"]["200"]
+        _write_json(self.committed, committed)
+        _write_json(self.generated, generated)
+
+        code, stdout, stderr = self._run()
+
+        self.assertNotEqual(code, 0)
+        self.assertIn("status '200'", stderr)
+
     def test_webhook_schema_property_drift_fails(self):
         committed = _base_spec()
         generated = _base_spec()
-        schema = generated["webhooks"]["item.created"]["post"]["requestBody"]["content"][
-            "application/json"
-        ]["schema"]
+        committed["components"] = {
+            "schemas": {
+                "WebhookSubscription": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                }
+            }
+        }
+        generated["components"] = {
+            "schemas": {
+                "WebhookSubscription": {
+                    "type": "object",
+                    "properties": {"url": {"type": "string"}},
+                }
+            }
+        }
+        schema = generated["components"]["schemas"]["WebhookSubscription"]
         schema["properties"]["extra"] = {"type": "string"}
         _write_json(self.committed, committed)
         _write_json(self.generated, generated)

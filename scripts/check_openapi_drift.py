@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-OpenAPI drift checker for Lumenqraph CI.
+OpenAPI document comparison used to verify runtime serialization.
 
 Usage:
-    # Compare a live /openapi.json endpoint against the committed spec:
+    # Compare the runtime document against the canonical spec:
     python3 scripts/check_openapi_drift.py openapi.yaml <(curl -s http://localhost:8080/openapi.json)
 
-    # Compare the generated spec (from --print-openapi) against the committed one:
+    # Compare the JSON emitted by --print-openapi against the canonical spec:
     cargo run -p lumenqraph-api -- --print-openapi > /tmp/generated.json
     python3 scripts/check_openapi_drift.py openapi.yaml /tmp/generated.json
 
 Exit codes:
     0  No drift detected.
-    1  Drift detected — paths, methods, or parameters differ.
+    1  Drift detected — paths, methods, parameters, responses, or schemas differ.
     2  Usage error or parse failure.
 
 What is checked:
@@ -29,7 +29,9 @@ What is intentionally NOT checked:
     - Free-text descriptions, summaries, and examples (cosmetic, not contract).
     - Schema property types and formats (exhaustive schema comparison is noisy
       and prone to false positives from JSON Schema dialect differences between
-      the hand-authored YAML and utoipa's output; a follow-up can tighten this).
+      hand-authored documents and generated output.
+    - Route implementation behavior. The canonical YAML is embedded and served
+      by the runtime; this comparison does not infer the contract from handlers.
 """
 import json
 import sys
@@ -67,8 +69,22 @@ def ops(spec: dict) -> dict[tuple[str, str], dict]:
     return result
 
 
-def param_names(op: dict) -> set[str]:
-    return {p["name"] for p in op.get("parameters") or []}
+def param_names(op: dict, spec: dict) -> set[str]:
+    names = set()
+    components = (spec.get("components") or {}).get("parameters") or {}
+    for parameter in op.get("parameters") or []:
+        if "$ref" in parameter:
+            prefix = "#/components/parameters/"
+            reference = parameter["$ref"]
+            if not reference.startswith(prefix):
+                raise ValueError(f"unsupported parameter reference: {reference}")
+            parameter = components.get(reference[len(prefix) :])
+        if not isinstance(parameter, dict) or not isinstance(
+            parameter.get("name"), str
+        ):
+            raise ValueError("OpenAPI parameter must have a name or resolve to one")
+        names.add(parameter["name"])
+    return names
 
 
 def response_codes(op: dict) -> set[str]:
@@ -117,8 +133,8 @@ def main() -> int:
 
     # ---- parameter drift per shared operation --------------------------------
     for key in sorted(committed_ops.keys() & generated_ops.keys()):
-        c_params = param_names(committed_ops[key])
-        g_params = param_names(generated_ops[key])
+        c_params = param_names(committed_ops[key], committed)
+        g_params = param_names(generated_ops[key], generated)
 
         for p in sorted(c_params - g_params):
             drifts.append(
@@ -127,6 +143,18 @@ def main() -> int:
         for p in sorted(g_params - c_params):
             drifts.append(
                 f"PARAM added in generated (undocumented): {key[1]} {key[0]} -> param '{p}'"
+            )
+
+        c_responses = response_codes(committed_ops[key])
+        g_responses = response_codes(generated_ops[key])
+        for code in sorted(c_responses - g_responses):
+            drifts.append(
+                f"RESPONSE removed from generated: {key[1]} {key[0]} -> status '{code}'"
+            )
+        for code in sorted(g_responses - c_responses):
+            drifts.append(
+                f"RESPONSE added in generated (undocumented): "
+                f"{key[1]} {key[0]} -> status '{code}'"
             )
 
     # ---- webhook schema property drift ---------------------------------------
@@ -164,13 +192,12 @@ def main() -> int:
         for d in drifts:
             print(f"  {d}", file=sys.stderr)
         print(
-            "\nUpdate openapi.yaml to match the generated spec, or fix the utoipa "
-            "annotations to match the committed spec.",
+            "\nCheck the canonical YAML and the runtime serializer.",
             file=sys.stderr,
         )
         return 1
 
-    print("No OpenAPI drift detected.")
+    print("OpenAPI documents match.")
     return 0
 
 

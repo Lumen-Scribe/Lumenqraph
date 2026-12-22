@@ -2,6 +2,17 @@
 
 The Lumenqraph API provides a machine-readable [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0) specification for all REST endpoints, enabling automated client generation, interactive documentation, and API validation.
 
+## Source of truth
+
+[`openapi.yaml`](../openapi.yaml) is the canonical API contract. Edit it when
+changing documented paths, parameters, schemas, or responses. The API embeds
+that file at build time and serves its contents as JSON at `/openapi.json`;
+Swagger UI and ReDoc use the same document. `cargo run -p lumenqraph-api --
+--print-openapi` prints the runtime JSON representation. CI and the pre-push
+check verify that the runtime representation preserves the YAML operation
+paths, methods, and parameters. This checks serialization of the canonical
+file; it does not infer or validate documentation from route implementations.
+
 ## Accessing the Specification
 
 ### JSON Specification
