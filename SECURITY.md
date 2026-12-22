@@ -259,7 +259,7 @@ Lumenqraph statically links many crates under MIT, Apache-2.0, BSD, ISC, MPL-2.0
 To regenerate the notices locally:
 
 ```bash
-cargo install cargo-about --locked
+cargo install cargo-about --version 0.9.3 --locked
 cargo about generate about.hbs -o THIRD_PARTY_LICENSES
 ```
 
