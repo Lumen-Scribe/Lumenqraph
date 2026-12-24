@@ -65,8 +65,8 @@ fn version_string() -> &'static str {
     about = "Lumenqraph read API: REST, GraphQL and webhook management over indexed Soroban events"
 )]
 struct Cli {
-    /// Dump the generated OpenAPI 3.1 spec as JSON to stdout and exit. Used by
-    /// the CI drift check (scripts/check_openapi_drift.py) without starting the
+    /// Dump the canonical OpenAPI 3.1 spec as JSON to stdout and exit. Used by
+    /// the CI runtime check (scripts/check_openapi_drift.py) without starting the
     /// server or connecting to Postgres.
     #[arg(long)]
     print_openapi: bool,
@@ -146,14 +146,12 @@ async fn main() -> anyhow::Result<()> {
         lumenqraph_core::healthcheck::run_and_exit(&bind, "/health");
     }
 
-    // Used by the CI drift check to compare against the committed openapi.yaml
-    // without starting the full server or connecting to Postgres.
+    // Prints the canonical openapi.yaml as JSON without starting the server
+    // or connecting to Postgres.
     //
-    //   cargo run -p lumenqraph-api -- --print-openapi | \
-    //     python3 scripts/check_openapi_drift.py openapi.yaml -
+    //   cargo run -p lumenqraph-api -- --print-openapi
     if cli.print_openapi {
-        use utoipa::OpenApi as _;
-        let spec = openapi::ApiDoc::openapi();
+        let spec = openapi::build();
         let json = serde_json::to_string_pretty(&spec)?;
         println!("{json}");
         return Ok(());

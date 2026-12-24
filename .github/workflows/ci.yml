@@ -500,13 +500,10 @@ jobs:
           done
           cargo check --manifest-path "$crate/Cargo.toml"
 
-  # Issue #222: OpenAPI spec drift check.
-  # Generates the spec from utoipa annotations (via --print-openapi) and
-  # compares it against the committed openapi.yaml.  Fails the build if any
-  # path, method, or parameter name differs so that hand-edits to the YAML
-  # can never silently diverge from the actual implementation.
-  openapi-drift:
-    name: OpenAPI Drift Check
+  # Issue #222: verify the canonical YAML spec can be loaded by the API and
+  # that the runtime OpenAPI document preserves its paths, methods and params.
+  openapi-runtime-check:
+    name: Canonical OpenAPI Runtime Check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: github.event_name != 'schedule'
@@ -517,11 +514,11 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          key: openapi-drift
+          key: openapi-runtime-check
       - name: Build lumenqraph-api
         run: cargo build --locked -p lumenqraph-api
-      - name: Generate OpenAPI spec from code
-        # --print-openapi dumps the utoipa-derived spec as JSON and exits
+      - name: Load canonical OpenAPI spec
+        # --print-openapi loads openapi.yaml and emits the runtime JSON form
         # without connecting to Postgres or binding a port.
         run: cargo run -p lumenqraph-api -- --print-openapi > /tmp/generated-openapi.json
       - name: Set up Python
@@ -530,7 +527,7 @@ jobs:
           python-version: "3.12"
       - name: Install PyYAML
         run: pip install pyyaml
-      - name: Check for drift
+      - name: Check runtime document
         run: |
           python3 scripts/check_openapi_drift.py openapi.yaml /tmp/generated-openapi.json
 

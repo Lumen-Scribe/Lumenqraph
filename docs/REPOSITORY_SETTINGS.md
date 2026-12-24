@@ -1,4 +1,8 @@
-# Repository Setup Instructions
+# Historical Repository Setup Notes
+
+This is an archived record of one-time repository metadata suggestions, not a
+current setup checklist. The values below are not evidence of the repository's
+current settings; verify them in GitHub before relying on them.
 
 This document contains instructions for configuring the GitHub repository metadata to improve discoverability.
 

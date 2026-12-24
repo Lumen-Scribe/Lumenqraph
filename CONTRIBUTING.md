@@ -26,9 +26,10 @@ make ci
 ```
 
 This runs `cargo fmt`, `cargo clippy`, the unit tests, the TypeScript and Python
-SDK checks, the OpenAPI drift check, and `cargo deny`. Run `make help` to see
-all available targets, including the individual steps (`fmt`, `lint`, `test`,
-`sdk-ts`, `sdk-py`, `openapi-check`, `deny`, `audit`, `dashboards-check`).
+SDK checks, the canonical OpenAPI runtime check, and `cargo deny`. Run
+`make help` to see all available targets, including the individual steps
+(`fmt`, `lint`, `test`, `sdk-ts`, `sdk-py`, `openapi-check`, `deny`, `audit`,
+`dashboards-check`).
 
 If you prefer to run the steps by hand:
 
@@ -48,8 +49,8 @@ The repo ships a `.pre-commit-config.yaml` so formatting, lint and drift failure
 are caught locally instead of after a round-trip through CI (#795). Fast checks
 (`cargo fmt --check`, shellcheck, actionlint, YAML/TOML sanity, a secret scan
 against `.secrets.baseline`, and the `.env.example` drift check) run on every
-commit; slower checks (`cargo clippy`, the OpenAPI drift check) run on the
-pre-push hook so a quick commit is never blocked by a build.
+commit; slower checks (`cargo clippy`, the canonical OpenAPI runtime check) run
+on the pre-push hook so a quick commit is never blocked by a build.
 
 Set it up in one command (requires a working Rust toolchain, Python 3 and Git):
 
@@ -196,6 +197,11 @@ Rules:
 - Tags are created from `main` only, after CI is green.
 - Each release gets a `CHANGELOG.md` entry describing user-visible changes and
   any security fixes (see [SECURITY.md](SECURITY.md) for the advisory policy).
+  Keep the release boundary explicit: entries for the next version belong under
+  `[Unreleased]` until that version is cut. When preparing a release, move only
+  the shipped entries into its versioned section and leave `[Unreleased]` with
+  only changes intended for a later release (or an explicit “No unreleased
+  changes” note when empty).
 
 ### Bumping a version
 

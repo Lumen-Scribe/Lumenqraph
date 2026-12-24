@@ -22,6 +22,10 @@ Breaking changes will be documented in the changelog with migration guidance whe
 
 ## [Unreleased]
 
+No unreleased changes.
+
+## [0.1.0] - Initial Release
+
 ### Added
 
 - Explorer browsing (#849): event filters (name, ledger range, time range),
@@ -284,12 +288,13 @@ a write conflict on `webhook_deliveries` during migration `0008`.
   `_u256_hex` key must switch to reading the string value directly.
   ([#409](https://github.com/Lumen-Scribe/Lumenqraph/issues/409))
 
-### Summary of merged work since 0.1.0
+### Summary of work included in the initial release
 
-About 110 pull requests have merged since the `0.1.0` section was written
-(no release has been tagged yet; see [#542](https://github.com/Lumen-Scribe/Lumenqraph/issues/542)).
-Grouped by area, with the main PRs for each. Features marked *experimental*
-are incomplete on `main`; see the README roadmap and
+About 110 pull requests have merged since these release notes were first
+written. No release has been tagged yet (see
+[#542](https://github.com/Lumen-Scribe/Lumenqraph/issues/542)); this section
+records the contents planned for the initial `0.1.0` release. Features marked
+*experimental* are incomplete on `main`; see the README roadmap and
 [docs/KNOWN_GAPS.md](docs/KNOWN_GAPS.md).
 
 - **Ingestion and indexer:** batch inserts and pool tuning (#167); resumable,
@@ -372,7 +377,7 @@ are incomplete on `main`; see the README roadmap and
   monitoring; and Known limitations are current.
   ([#477](https://github.com/Lumen-Scribe/Lumenqraph/issues/477))
 
-## [0.1.0] - Initial Release
+### Initial release baseline
 
 ### Migration notes
 
